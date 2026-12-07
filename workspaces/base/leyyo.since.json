@@ -1,0 +1,18 @@
+{
+  "leyyo.record.RecordConflictError": "2.0.0",
+  "leyyo.record.RecordConnectionScope": "2.0.0",
+  "leyyo.record.RecordConnectionScope#process": "2.0.0",
+  "leyyo.record.RecordConnectionScope#request": "2.0.0",
+  "leyyo.record.RecordsConfig": "2.0.0",
+  "leyyo.record.RecordsConfig.tablePrefix": "2.0.0",
+  "leyyo.record.StoreCapabilityMode": "2.0.0",
+  "leyyo.record.StoreCapabilityMode#fallback": "2.0.0",
+  "leyyo.record.StoreCapabilityMode#native": "2.0.0",
+  "leyyo.record.StoreCapabilityMode#none": "2.0.0",
+  "leyyo.record.StoreChangedError": "2.0.0",
+  "leyyo.record.StoreExistsError": "2.0.0",
+  "leyyo.record.StoreFailedError": "2.0.0",
+  "leyyo.record.StoreMissingError": "2.0.0",
+  "leyyo.record.StoreRegexLimitError": "2.0.0",
+  "leyyo.record.StoreUnavailableError": "2.0.0"
+}

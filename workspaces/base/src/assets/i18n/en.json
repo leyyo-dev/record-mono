@@ -1,0 +1,20 @@
+{
+  "leyyo.record.RecordConnectionScope": {
+    "process": "One client for the process",
+    "request": "One client per request"
+  },
+  "leyyo.record.StoreCapabilityMode": {
+    "native": "By the database",
+    "fallback": "By a generic way",
+    "none": "Not available"
+  },
+  "leyyo.record.error": {
+    "StoreExistsError": "Record {{key}} already exists in {{collection}}",
+    "StoreChangedError": "Record {{key}} in {{collection}} changed since it was read",
+    "StoreMissingError": "Record {{key}} does not exist in {{collection}}",
+    "StoreUnavailableError": "Record store {{store}} is unavailable ({{op}})",
+    "StoreFailedError": "Record store {{store}} failed ({{op}})",
+    "StoreRegexLimitError": "Record store {{store}} stopped a regular expression at its limit ({{op}})",
+    "RecordConflictError": "Record {{key}} in {{collection}} is not at the revision the write was based on"
+  }
+}

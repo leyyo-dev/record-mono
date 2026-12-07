@@ -1,0 +1,8 @@
+// The literals of the package get their FQNs here (the literal files hold only their lists): their
+// texts are under these FQNs, and they are `literal` stereotypes.
+import { defineLiteral } from '@leyyo/core';
+import { RecordConnectionScopeItems } from './store/record-connection-scope.ts';
+import { StoreCapabilityModeItems } from './store/store-capability-mode.ts';
+
+defineLiteral(RecordConnectionScopeItems, 'leyyo.record.RecordConnectionScope');
+defineLiteral(StoreCapabilityModeItems, 'leyyo.record.StoreCapabilityMode');

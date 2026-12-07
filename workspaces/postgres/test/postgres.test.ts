@@ -1,0 +1,145 @@
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch, testTool } from '@leyyo/core/testing';
+import { recordStores, StoreExistsError } from '@leyyo/record';
+import {
+  recordStoreSuite,
+  recordStoreUniqueSuite,
+  type RecordStoreSuiteFactory,
+} from '@leyyo/record-testing';
+import { PostgresRecordStore } from '@leyyo/record-postgres';
+import {
+  SqlDatabaseError,
+  SqlDuplicateError,
+  SqlIntegrityError,
+  sqls,
+  type SqlServerOptions,
+} from '@leyyo/sql';
+import { SqlPostgres } from '@leyyo/sql-postgres';
+import { sqlSetupSuite } from '../../../test/sql-setup.ts';
+
+// Runs against a real server when SQL_POSTGRES_HOST is set, with the other SQL_POSTGRES_* keys of the
+// driver's config; skipped otherwise. Each run creates a schema of its own and drops it at the end.
+const env = testTool.envOf('SQL_POSTGRES');
+const isSet = env['host'] !== undefined;
+
+/** The options of the server, from the SQL_POSTGRES_* keys of the driver's config. */
+const server = (): SqlServerOptions => ({
+  host: env['host'] ?? '',
+  port: env['port'] === undefined ? undefined : Number(env['port']),
+  database: env['database'] ?? '',
+  user: env['user'] ?? '',
+  password: env['password'],
+});
+
+const create: RecordStoreSuiteFactory = async (name) => {
+  const prefix = name.replaceAll('_', '-');
+  const database = SqlPostgres.create(`${prefix}-db`).configure(server()).attach();
+  await database.connect();
+  await database.execute(`CREATE SCHEMA ${name}`);
+  const store = PostgresRecordStore.create(prefix).database(database).schema(name).attach();
+  await store.connect();
+  const collection = store.collection(name);
+  await collection.ensureCollection();
+  return {
+    collection,
+    dispose: async () => {
+      await database.execute(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
+      await database.close();
+    },
+  };
+};
+
+describe.skipIf(!isSet)('postgres', () => {
+  recordStoreSuite(2, create);
+  recordStoreUniqueSuite(2, 5, create);
+});
+
+sqlSetupSuite({
+  role: 'postgres',
+  create: (name) => PostgresRecordStore.create(name),
+  tables: ['"items"', '"docs"."x"'],
+  hasUniqueIndexes: true,
+  resetDatabases: () => {
+    sqls.$testReset();
+  },
+});
+
+describe('error mapping', () => {
+  afterEach(() => {
+    recordStores.$testReset();
+    sqls.$testReset();
+  });
+
+  test('[entity-t494] only a duplicate is StoreExistsError; a failed integrity rule passes through as it is', () => {
+    const store = PostgresRecordStore.create('mapped').attach();
+    const params = { collection: 'items', key: 'a' };
+    const taken = store.mapError(
+      new SqlDuplicateError({ database: 'db', op: 'execute', constraint: 'ux_items_email' }),
+      params,
+    );
+    assert.ok(taken instanceof StoreExistsError);
+    testMatch.like(taken.params, {
+      store: 'mapped',
+      index: 'ux_items_email',
+    });
+    // The primary key names no index.
+    const key = store.mapError(
+      new SqlDuplicateError({ database: 'db', op: 'execute', constraint: 'items_pkey' }),
+      params,
+    );
+    assert.ok(key instanceof StoreExistsError);
+    assert.ok(!('index' in key.params));
+    // A foreign key, check or not-null failure is no clash with another record.
+    const integrity = new SqlIntegrityError({
+      database: 'db',
+      op: 'execute',
+      constraint: 'fk_items_owner',
+    });
+    assert.equal(store.mapError(integrity, params), integrity);
+  });
+});
+
+describe.skipIf(!isSet)('transactions on a server', () => {
+  afterEach(async () => {
+    await sqls.get('tx-db').close();
+    recordStores.$testReset();
+    sqls.$testReset();
+  });
+
+  const open = async (): Promise<PostgresRecordStore> => {
+    const database = SqlPostgres.create('tx-db').configure(server()).attach();
+    await database.connect();
+    const store = PostgresRecordStore.create('tx').database(database).attach();
+    await store.connect();
+    return store;
+  };
+
+  test('[entity-t495] a COMMIT that the server answers with ROLLBACK is an error, never a success', async () => {
+    const store = await open();
+    const error = await testTool.rejectionOf(
+      store.inTransaction(async (session) => {
+        // The failed statement aborts the transaction; the work catches it and goes on.
+        await session.run('SELECT 1 / 0').catch(() => undefined);
+        return 'done';
+      }),
+    );
+    assert.ok(error instanceof SqlDatabaseError);
+  });
+
+  test('[entity-t496] the errors of the work come out as they were thrown; those of the database mapped', async () => {
+    const store = await open();
+    const own = new TypeError('own');
+    await assert.rejects(
+      store.transact({ op: 'test' }, () => Promise.reject(own)),
+      (e: unknown) => {
+        assert.equal(e, own);
+        return true;
+      },
+    );
+    await assert.rejects(
+      store.transact({ op: 'test' }, (session) => session.run('SELECT * FROM no_such_table')),
+      (e: unknown) => !(e instanceof TypeError),
+    );
+  });
+});

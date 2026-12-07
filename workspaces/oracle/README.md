@@ -1,0 +1,64 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+                                                   ░██
+                                                   ░██
+░██░████░███████  ░███████  ░███████ ░██░████░████████
+░███   ░██    ░██░██    ░██░██    ░██░███   ░██    ░██
+░██    ░█████████░██       ░██    ░██░██    ░██    ░██
+░██    ░██       ░██    ░██░██    ░██░██    ░██   ░███
+░██     ░███████  ░███████  ░███████ ░██     ░█████░██
+
+                                    ░██
+                                    ░██
+ ░███████ ░██░████░██████  ░███████ ░██ ░███████
+░██    ░██░███         ░██░██    ░██░██░██    ░██
+░██    ░██░██     ░███████░██       ░██░█████████
+░██    ░██░██    ░██   ░██░██    ░██░██░██
+ ░███████ ░██     ░█████░██░███████ ░██ ░███████
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+🟩 leyyo
+🟩 record
+🟩 oracle
+🟩 experimental
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
+Stability: experimental, no stability promise yet.
+
+# @leyyo/record-oracle
+
+The record store of `@leyyo/record` on Oracle Database 21c and later, over a database of
+`@leyyo/sql-oracle`: one table per collection, `("key" VARCHAR2(250 CHAR) PRIMARY KEY, "value"
+JSON, "cas")`, on the native `JSON` type. Older versions have no such type and are not supported.
+
+```bash
+npm install @leyyo/core @leyyo/sql @leyyo/sql-oracle @leyyo/record @leyyo/record-sql @leyyo/record-oracle
+```
+
+```ts
+SqlOracle.create('main').configure({ host, database: 'FREEPDB1', user, password }).attach();
+OracleRecordStore.create().database('main').schema('SALES').attach(); // the record store `main`
+```
+
+- Conditions use `JSON_VALUE` with the `type()` item method; a path counts only when each of its
+  parents is an object, since lax paths would step into arrays. `any` runs over `JSON_TABLE`,
+  arrays over `JSON_EXISTS` filters, `matches` over `LIKE` for a `*` `?` pattern (its `%`, `_` and
+  `\` escaped) and `REGEXP_LIKE` for a regular expression.
+- Oracle stores an empty string as NULL: strings are compared with a mark in front, so `""` is
+  still a string.
+- A unique index is a function-based index whose key is NULL outside its conditions and when one
+  of its fields is missing; Oracle leaves such keys out. A key holds the type and the JSON text of
+  each field (so `1` and `"1"` differ), up to 1000 bytes.
+- Tables and indexes are made in PL/SQL blocks that skip the ones that exist, since 21c has no
+  `IF NOT EXISTS`.
+- `.schema(...)` names the schema (a user) of the tables; names are quoted, so they keep their case.
+- Its tests run the shared tests of `@leyyo/record-testing` when `SQL_ORACLE_HOST` is set,
+  with the other `SQL_ORACLE_*` keys of `@leyyo/sql-oracle`'s config (a user that may create users,
+  e.g. SYSTEM).

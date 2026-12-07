@@ -1,0 +1,284 @@
+import { BaseError, DeveloperError } from '@leyyo/core';
+import type { StoreCollection, StoreRecord, StoreValue } from './collection.ts';
+import type { RecordConnectionScope } from './record-connection-scope.ts';
+import type { StoreCapabilityMode } from './store-capability-mode.ts';
+import { StoreFailedError } from './errors/store-failed.error.ts';
+import { StoreUnavailableError } from './errors/store-unavailable.error.ts';
+
+/** The connection scope of a store that does not say (a getter, so adapters can override it). */
+const DEFAULT_SCOPE: RecordConnectionScope = 'process';
+
+/** The name of a record store created without one, the same as every leyyo connection's. */
+export const RECORD_DEFAULT_NAME = 'main';
+
+/** What an adapter can do natively; a caller checks it before it relies on one of them. */
+export interface StoreCapabilities {
+  /** The store enforces unique indexes (`StoreIndex.unique`). */
+  readonly hasUniqueIndexes: boolean;
+  /** `transaction` is atomic across records and collections. */
+  readonly hasTransactions: boolean;
+}
+
+/**
+ * How the store gives the capabilities of the record layer (`@leyyo/record`); a record
+ * collection that needs one the store has `none` of stops the start with a `DeveloperError`.
+ */
+export interface StoreRecordCapabilities {
+  /**
+   * `StoreCollection.claimDue`: `native` with a row lock that skips locked rows (`FOR UPDATE SKIP
+   * LOCKED`, `READPAST`), `fallback` with a compare-and-set loop.
+   */
+  readonly claimDue: StoreCapabilityMode;
+  /**
+   * `StoreCollection.expire`: `native` in one statement of the database (or by its TTL index),
+   * `fallback` by a sweep that removes each expired record under its CAS.
+   */
+  readonly expire: StoreCapabilityMode;
+  /**
+   * `RecordStore.now`: `native` from the database's clock, `fallback` from the server time of a
+   * write or the process clock (the adapter's README says which).
+   */
+  readonly clock: StoreCapabilityMode;
+}
+
+/** The record capabilities of a store that does not say: CAS loops and sweeps, no clock. */
+const DEFAULT_RECORD_CAPABILITIES: StoreRecordCapabilities = {
+  claimDue: 'fallback',
+  expire: 'fallback',
+  clock: 'none',
+};
+
+/**
+ * The work of a transaction: every read and write goes through it, and either all writes happen
+ * or none. Replace and remove take a record read in the same transaction.
+ */
+export interface StoreTransaction {
+  /** Reads a record inside the transaction. */
+  get(collection: StoreCollection, key: string): Promise<StoreRecord | undefined>;
+  /** Inserts; fails with `StoreExistsError` when the key is taken (some stores only at commit). */
+  insert(collection: StoreCollection, key: string, value: StoreValue): Promise<void>;
+  /** Replaces a record read by this transaction. */
+  replace(collection: StoreCollection, record: StoreRecord, value: StoreValue): Promise<void>;
+  /** Removes a record read by this transaction. */
+  remove(collection: StoreCollection, record: StoreRecord): Promise<void>;
+}
+
+const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+
+/**
+ * A named store where repositories keep their records, on any kind of database: an adapter of
+ * `@leyyo/record-couchbase`, `@leyyo/record-postgres`, ... or the memory store of
+ * `@leyyo/record/testing`. Adapters extend it; the lifecycle opens it at bootstrap and closes it at
+ * shutdown. `@leyyo/record` itself depends on no database.
+ */
+export abstract class RecordStore<N = unknown> {
+  /** The name of the store, unique among the record stores of the process. */
+  readonly name: string;
+  /** The database of the adapter, e.g. `couchbase`, `postgres`. */
+  readonly tech: string;
+  /**
+   * Whether every key a repository writes in this store starts with the isolation values (`_` for
+   * a global entity): the record and its trash record (`t1::42`, as always for an isolated
+   * entity), the unique keys (`t1::unique::code::foo`), the id counter (`t1::counter`) and the
+   * outbox events (`t1::<uuid>`). Off by default, so existing stores keep their key layout
+   * (`unique::code::t1::foo`, `counter::t1`, a bare UUID); turning it on for a store with records
+   * needs a data move. A store partitioned by the first segment of the key (Cosmos DB) needs it,
+   * so a record and everything written with it share one partition.
+   */
+  readonly hasIsolationKeys: boolean;
+
+  /**
+   * Takes the database, the name and whether keys start with the isolation.
+   * @throws {DeveloperError} `leyyo.record.store.invalid-name`.
+   */
+  protected constructor(tech: string, name: string | undefined, hasIsolationKeys = false) {
+    const given = name ?? RECORD_DEFAULT_NAME;
+    if (!NAME.test(given)) {
+      throw new DeveloperError(
+        'leyyo.record.store.invalid-name',
+        `A record store name is kebab-case: ${given}`,
+        {
+          name: given,
+          hint: 'Store names are lookup keys of repositories and labels of health checks; kebab-case keeps them one form everywhere.',
+          fix: "Give the setup a kebab-case name: MongoRecordStore.create('sales-archive').",
+        },
+      );
+    }
+    this.tech = tech;
+    this.name = given;
+    this.hasIsolationKeys = hasIsolationKeys;
+  }
+
+  /** The object of the adapter's library (a document store, a database), for what Leyyo does not offer. */
+  abstract get native(): N;
+
+  /** Whether the store is connected. */
+  abstract get isConnected(): boolean;
+
+  /**
+   * How long the client under the store lives: `process` (one client for every call until
+   * shutdown) unless the adapter works on a connection of another package that runs per request
+   * (`PooledRecordStore`). With `request`, what `native` holds may be the client of the current
+   * request only: read it where it is used, never keep it in a field or across requests.
+   */
+  get connectionScope(): RecordConnectionScope {
+    return DEFAULT_SCOPE;
+  }
+
+  /** What the adapter supports natively. */
+  abstract get capabilities(): StoreCapabilities;
+
+  /**
+   * How the adapter gives the capabilities of the record layer; by default a CAS loop for
+   * `claimDue`, a sweep for `expire` and no clock. Adapters override it.
+   */
+  get recordCapabilities(): StoreRecordCapabilities {
+    return DEFAULT_RECORD_CAPABILITIES;
+  }
+
+  /**
+   * The store's own clock in milliseconds since the epoch (UTC), so every pod compares due times,
+   * leases and TTLs with one clock.
+   * @throws {DeveloperError} `leyyo.record.store.no-capability` when the store has no clock.
+   * @throws {StoreUnavailableError} When the store does not answer.
+   */
+  async now(): Promise<number> {
+    this.need('clock');
+    return this._guarded('now', () => this.readClock());
+  }
+
+  /**
+   * Checks that the store gives a capability of the record layer, natively or by a fallback.
+   * @throws {DeveloperError} `leyyo.record.store.no-capability` when it has `none` of it.
+   */
+  need(capability: keyof StoreRecordCapabilities): void {
+    if (this.recordCapabilities[capability] === 'none') {
+      throw new DeveloperError(
+        'leyyo.record.store.no-capability',
+        `The record store ${this.name} (${this.tech}) cannot do ${capability}`,
+        {
+          store: this.name,
+          tech: this.tech,
+          capability,
+          hint: 'The record layer needs this capability of the store, and its adapter has neither a native way nor a fallback for it.',
+          fix: 'Keep these records in a store whose adapter gives it (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB or the memory store); the README of @leyyo/record lists them.',
+        },
+      );
+    }
+  }
+
+  /** Connects; the lifecycle calls it at bootstrap. */
+  abstract connect(): Promise<void>;
+
+  /** Lets go of the connection; the lifecycle calls it at shutdown. */
+  abstract close(): Promise<void>;
+
+  /**
+   * The collection (or table) of the name; created by a command, not here.
+   * @throws {DeveloperError} `leyyo.record.store.invalid-collection`.
+   */
+  abstract collection(name: string): StoreCollection;
+
+  /**
+   * Answers when the store does; for health checks.
+   * @throws {StoreUnavailableError} When it does not.
+   */
+  async ping(): Promise<void> {
+    await this._guarded('ping', () => this.sendPing());
+  }
+
+  /**
+   * Runs the work in a transaction; an error thrown by the work rolls it back and comes out as it
+   * was thrown.
+   * @throws {DeveloperError} `leyyo.record.store.no-transactions` when the adapter has none.
+   */
+  async transaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
+    if (!this.capabilities.hasTransactions) {
+      throw new DeveloperError(
+        'leyyo.record.store.no-transactions',
+        `The record store ${this.name} (${this.tech}) has no transactions`,
+        {
+          store: this.name,
+          tech: this.tech,
+          hint: 'The adapter of this store runs no transactions, so writes cannot be grouped into one.',
+          fix: 'Write without transaction(...), or use a store whose driver has transactions; the README of the driver says which have them.',
+        },
+      );
+    }
+    // The errors of the transaction's own calls; any other error of the work is the work's own and
+    // comes out as it was thrown (a `TypeError` too, never a `StoreFailedError`).
+    const fromStore = new Set<unknown>();
+    let own: { readonly error: unknown } | undefined;
+    const watch = async <R>(call: () => Promise<R>): Promise<R> => {
+      try {
+        return await call();
+      } catch (e) {
+        fromStore.add(e);
+        throw e;
+      }
+    };
+    return this._guarded(
+      'transaction',
+      () =>
+        this.runTransaction(async (tx) => {
+          const watched: StoreTransaction = {
+            get: (c, key) => watch(() => tx.get(c, key)),
+            insert: (c, key, value) => watch(() => tx.insert(c, key, value)),
+            replace: (c, record, value) => watch(() => tx.replace(c, record, value)),
+            remove: (c, record) => watch(() => tx.remove(c, record)),
+          };
+          try {
+            return await work(watched);
+          } catch (e) {
+            if (!fromStore.has(e)) {
+              own = { error: e };
+            }
+            throw e;
+          }
+        }),
+      (e) => own !== undefined && own.error === e,
+    );
+  }
+
+  /** Sends a ping. */
+  protected abstract sendPing(): Promise<void>;
+
+  /**
+   * Reads the store's clock; only called when `recordCapabilities.clock` is not `none`.
+   * @throws {DeveloperError} `leyyo.record.store.no-capability` unless an adapter overrides it.
+   */
+  protected readClock(): Promise<number> {
+    this.need('clock');
+    throw new DeveloperError(
+      'leyyo.record.store.no-capability',
+      `The record store ${this.name} (${this.tech}) says it has a clock but reads none`,
+      {
+        store: this.name,
+        tech: this.tech,
+        capability: 'clock',
+        hint: 'An adapter that gives recordCapabilities.clock overrides readClock.',
+        fix: 'Override readClock in the adapter, or give clock: none.',
+      },
+    );
+  }
+  /** Runs the work atomically; rethrows the work's own error. */
+  protected abstract runTransaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T>;
+
+  private async _guarded<T>(
+    op: string,
+    call: () => Promise<T>,
+    isOwn: (e: unknown) => boolean = () => false,
+  ): Promise<T> {
+    if (!this.isConnected) {
+      throw new StoreUnavailableError({ store: this.name, op });
+    }
+    try {
+      return await call();
+    } catch (e) {
+      if (e instanceof BaseError || isOwn(e)) {
+        throw e;
+      }
+      throw StoreFailedError.from(e, { store: this.name, op });
+    }
+  }
+}

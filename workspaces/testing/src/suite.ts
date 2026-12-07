@@ -1,0 +1,808 @@
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
+import { DeveloperError } from '@leyyo/core';
+import {
+  StoreChangedError,
+  StoreExistsError,
+  StoreMissingError,
+  StoreUnavailableError,
+  type StoreCollection,
+  type StoreWhere,
+} from '@leyyo/record';
+
+// Creating and removing the place of a run on a real server takes long (a scope, a database).
+const SETUP_MS = 120_000;
+
+/**
+ *
+ */
+export interface RecordStoreSuiteTarget {
+  readonly collection: StoreCollection;
+  readonly dispose?: () => Promise<void>;
+}
+
+/** Opens the store and gives an empty collection whose name is unique per call. */
+export type RecordStoreSuiteFactory = (name: string) => Promise<RecordStoreSuiteTarget>;
+
+/**
+ * The behaviour every record driver must have:
+ * `recordStoreSuite(2, async (name) => ({ collection: ..., dispose: ... }))`. The collection must
+ * answer queries (a primary index where the store needs one); the suite closes the store at the
+ * end, after `dispose`.
+ */
+export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory): void {
+  let target: RecordStoreSuiteTarget | undefined;
+  let col: StoreCollection;
+
+  const keys = async (...where: StoreWhere[]): Promise<string[]> =>
+    (await col.find({ where, isConsistent: true })).map((r) => r.key).sort();
+
+  beforeAll(async () => {
+    target = await create(`suite_${String(process.pid)}_${String(Date.now())}`);
+    col = target.collection;
+  }, SETUP_MS);
+
+  afterAll(async () => {
+    if (target === undefined) {
+      return;
+    }
+    await target.dispose?.();
+    await col.store.close();
+  }, SETUP_MS);
+
+  describe(`keys and values`, () => {
+    test(`[entity-t83] inserts, reads and checks a record`, async () => {
+      const cas = await col.insert('k1', { a: 1, nested: { b: 'x' } });
+      assert.equal(typeof cas, 'string');
+      const found = await col.get('k1');
+      testMatch.same(found?.value, { a: 1, nested: { b: 'x' } });
+      assert.equal(found?.cas, cas);
+      assert.equal(await col.exists('k1'), true);
+      assert.equal(await col.get('nope'), undefined);
+      assert.equal(await col.exists('nope'), false);
+    });
+
+    test(`[entity-t84] refuses a second insert of a key`, async () => {
+      await assert.rejects(col.insert('k1', { a: 2 }), StoreExistsError);
+    });
+
+    test(`[entity-t85] reads many records in their order`, async () => {
+      await col.insert('k2', { a: 2 });
+      const found = await col.getMany(['k2', 'nope', 'k1']);
+      testMatch.same(
+        found.map((r) => r?.key),
+        ['k2', undefined, 'k1'],
+      );
+    });
+
+    test(`[entity-t86] replaces with the current CAS and refuses a stale one`, async () => {
+      const read = await col.get('k2');
+      const cas = await col.replace('k2', { a: 3 }, { cas: read?.cas ?? '' });
+      testMatch.same((await col.get('k2'))?.value, { a: 3 });
+      await assert.rejects(
+        col.replace('k2', { a: 4 }, { cas: read?.cas ?? '' }),
+        StoreChangedError,
+      );
+      await col.replace('k2', { a: 5 }, { cas: cas ?? '' });
+      await assert.rejects(col.replace('nope', { a: 1 }), StoreMissingError);
+    });
+
+    test(`[entity-t87] upserts a new and an existing record`, async () => {
+      await col.upsert('k3', { a: 1 });
+      await col.upsert('k3', { a: 2 });
+      testMatch.same((await col.get('k3'))?.value, { a: 2 });
+    });
+
+    test(`[entity-t88] patches fields; removing a missing one is fine`, async () => {
+      await col.patch('k1', { set: { 'nested.c': true, d: [1] }, unset: ['a', 'gone', 'x.y'] });
+      testMatch.same((await col.get('k1'))?.value, { nested: { b: 'x', c: true }, d: [1] });
+      await assert.rejects(col.patch('nope', { set: { a: 1 } }), StoreMissingError);
+      await assert.rejects(col.patch('k1', { set: { a: 1 } }, { cas: '1' }), StoreChangedError);
+    });
+
+    test(`[entity-t89] removes a record; a missing one is refused`, async () => {
+      await col.remove('k3');
+      assert.equal(await col.exists('k3'), false);
+      await assert.rejects(col.remove('k3'), StoreMissingError);
+    });
+
+    test(`[entity-t90] counts up a counter from its start`, async () => {
+      assert.equal(await col.increment('ctr', { initial: 100 }), 100);
+      assert.equal(await col.increment('ctr'), 101);
+      assert.equal(await col.increment('ctr', { delta: 5 }), 106);
+    });
+  });
+
+  describe(`queries`, () => {
+    beforeAll(async () => {
+      await col.upsert('q:a', {
+        t: 'q',
+        n: 1,
+        s: 'apple',
+        b: true,
+        tags: ['x', 'y'],
+        o: { k: 1 },
+        z: null,
+      });
+      await col.upsert('q:b', { t: 'q', n: 2, s: 'banana', b: false, tags: [], o: {} });
+      await col.upsert('q:c', { t: 'q', n: 3, s: 'cherry', tags: ['y'] });
+      await col.upsert('q:d', { t: 'q', n: '4', s: 'a*b?c' });
+    });
+
+    const q = { path: 't', op: 'eq', values: ['q'] } as const;
+
+    test(`[entity-t91] null, undefined and booleans`, async () => {
+      testMatch.same(await keys(q, { path: 'z', op: 'null' }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'b', op: 'not-null' }), ['q:a', 'q:b']);
+      testMatch.same(await keys(q, { path: 'b', op: 'undefined' }), ['q:c', 'q:d']);
+      testMatch.same(await keys(q, { path: 'z', op: 'not-undefined' }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'b', op: 'true' }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'b', op: 'false' }), ['q:b']);
+    });
+
+    test(`[entity-t92] equality skips missing fields, also for not-eq`, async () => {
+      testMatch.same(await keys(q, { path: 'n', op: 'eq', values: [2] }), ['q:b']);
+      testMatch.same(await keys(q, { path: 'b', op: 'not-eq', values: [true] }), ['q:b']);
+      testMatch.same(await keys(q, { path: 'n', op: 'not-eq', values: [2] }), [
+        'q:a',
+        'q:c',
+        'q:d',
+      ]);
+    });
+
+    test(`[entity-t93] comparisons match only the value's type`, async () => {
+      testMatch.same(await keys(q, { path: 'n', op: 'gt', values: [1] }), ['q:b', 'q:c']);
+      testMatch.same(await keys(q, { path: 'n', op: 'gte', values: [2] }), ['q:b', 'q:c']);
+      testMatch.same(await keys(q, { path: 'n', op: 'lt', values: [2] }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'n', op: 'lte', values: [2] }), ['q:a', 'q:b']);
+      testMatch.same(await keys(q, { path: 'n', op: 'between', values: [2, 3] }), ['q:b', 'q:c']);
+      testMatch.same(await keys(q, { path: 'n', op: 'not-between', values: [2, 3] }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'n', op: 'gte', values: ['0'] }), ['q:d']);
+    });
+
+    test(`[entity-t94] string operators`, async () => {
+      testMatch.same(await keys(q, { path: 's', op: 'starts', values: ['b'] }), ['q:b']);
+      testMatch.same(await keys(q, { path: 's', op: 'not-starts', values: ['b'] }), [
+        'q:a',
+        'q:c',
+        'q:d',
+      ]);
+      testMatch.same(await keys(q, { path: 's', op: 'ends', values: ['rry'] }), ['q:c']);
+      testMatch.same(await keys(q, { path: 's', op: 'not-ends', values: ['e'] }), [
+        'q:b',
+        'q:c',
+        'q:d',
+      ]);
+      testMatch.same(await keys(q, { path: 's', op: 'contains', values: ['an'] }), ['q:b']);
+      testMatch.same(await keys(q, { path: 's', op: 'not-contains', values: ['a'] }), ['q:c']);
+      testMatch.same(await keys(q, { path: 's', op: 'starts', values: ['a*'] }), ['q:d']);
+      testMatch.same(await keys(q, { path: 's', op: 'starts', values: ['a_'] }), []);
+    });
+
+    test(`[entity-t95] patterns: wildcards over the whole string, or a regular expression`, async () => {
+      testMatch.same(await keys(q, { path: 's', op: 'matches', values: ['b*a'] }), ['q:b']);
+      testMatch.same(await keys(q, { path: 's', op: 'matches', values: ['?pple'] }), ['q:a']);
+      // A regular expression only where the repository allows it (`@Filterable({ isRegex: true })`).
+      testMatch.same(
+        await keys(q, { path: 's', op: 'matches', values: ['/err/'], isRegexAllowed: true }),
+        ['q:c'],
+      );
+      testMatch.same(await keys(q, { path: 's', op: 'not-matches', values: ['*a*'] }), ['q:c']);
+    });
+
+    test(`[entity-t96] lists of values`, async () => {
+      testMatch.same(await keys(q, { path: 's', op: 'in', values: ['apple', 'cherry'] }), [
+        'q:a',
+        'q:c',
+      ]);
+      testMatch.same(await keys(q, { path: 's', op: 'not-in', values: ['apple', 'cherry'] }), [
+        'q:b',
+        'q:d',
+      ]);
+    });
+
+    test(`[entity-t97] arrays and objects`, async () => {
+      testMatch.same(await keys(q, { path: 'tags', op: 'empty-array' }), ['q:b']);
+      testMatch.same(await keys(q, { path: 'tags', op: 'not-empty-array' }), ['q:a', 'q:c']);
+      testMatch.same(await keys(q, { path: 'tags', op: 'includes', values: ['x', 'y'] }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'tags', op: 'not-includes', values: ['x', 'y'] }), [
+        'q:b',
+        'q:c',
+      ]);
+      testMatch.same(await keys(q, { path: 'tags', op: 'intersects', values: ['y', 'w'] }), [
+        'q:a',
+        'q:c',
+      ]);
+      testMatch.same(await keys(q, { path: 'tags', op: 'not-intersects', values: ['x'] }), [
+        'q:b',
+        'q:c',
+      ]);
+      testMatch.same(await keys(q, { path: 'o', op: 'exists', values: ['k'] }), ['q:a']);
+      testMatch.same(await keys(q, { path: 'o', op: 'not-exists', values: ['k'] }), ['q:b']);
+      testMatch.same(await keys(q, { path: 'o.k', op: 'eq', values: [1] }), ['q:a']);
+    });
+
+    test(`[entity-t98] orders, pages and counts`, async () => {
+      const found = await col.find({
+        where: [q, { path: 'n', op: 'gte', values: [1] }],
+        orderBy: [{ path: 'n', direction: 'desc' }],
+        limit: 2,
+        offset: 1,
+        isConsistent: true,
+      });
+      testMatch.same(
+        found.map((r) => r.key),
+        ['q:b', 'q:a'],
+      );
+      assert.equal(await col.count([q], { isConsistent: true }), 4);
+      assert.equal(
+        await col.count([q, { path: 'b', op: 'not-undefined' }], { isConsistent: true }),
+        2,
+      );
+    });
+
+    test(`[entity-t99] creates an index once`, async () => {
+      const index = {
+        name: `ix_${col.name}_t_n`,
+        fields: ['t', 'n'],
+        where: [{ path: 'b', op: 'undefined' as const }],
+      };
+      await col.ensureIndex(index);
+      await col.ensureIndex(index);
+    });
+
+    test(`[entity-t100] any: one element of a list matches every condition, also nested`, async () => {
+      await col.upsert('l:a', {
+        t: 'l',
+        lines: [
+          { sku: 'a', qty: 1 },
+          { sku: 'b', qty: 5, parts: [{ id: 'p1', ok: true }] },
+        ],
+      });
+      await col.upsert('l:b', { t: 'l', lines: [{ sku: 'a', qty: 3 }, 'loose'] });
+      await col.upsert('l:c', { t: 'l', lines: { sku: 'a', qty: 3 } });
+      const l = { path: 't', op: 'eq', values: ['l'] } as const;
+      const line = (...where: StoreWhere[]): StoreWhere => ({ any: 'lines', where });
+      testMatch.same(await keys(l, line({ path: 'sku', op: 'eq', values: ['a'] })), ['l:a', 'l:b']);
+      // The same element, not one of each.
+      testMatch.same(
+        await keys(
+          l,
+          line({ path: 'sku', op: 'eq', values: ['a'] }, { path: 'qty', op: 'gt', values: [1] }),
+        ),
+        ['l:b'],
+      );
+      testMatch.same(
+        await keys(
+          l,
+          line(
+            { path: 'sku', op: 'eq', values: ['b'] },
+            { any: 'parts', where: [{ path: 'id', op: 'eq', values: ['p1'] }] },
+          ),
+        ),
+        ['l:a'],
+      );
+      testMatch.same(await keys(l, line({ path: 'parts', op: 'undefined' })), ['l:a', 'l:b']);
+      assert.equal(
+        await col.count([l, line({ path: 'qty', op: 'gte', values: [3] })], {
+          isConsistent: true,
+        }),
+        2,
+      );
+      await assert.rejects(col.find({ where: [{ any: 'lines', where: [] }] }), DeveloperError);
+    });
+
+    test(`[entity-t101] groups with values over numbers, HAVING, order, window and total`, async () => {
+      await col.upsert('g:1', { t: 'g', c: 'x', n: 1, k: 'a' });
+      await col.upsert('g:2', { t: 'g', c: 'x', n: 4 });
+      await col.upsert('g:3', { t: 'g', c: 'y', n: 2 });
+      await col.upsert('g:4', { t: 'g', c: 'y', n: '5' });
+      await col.upsert('g:5', { t: 'g', c: 'z' });
+      const where = [{ path: 't', op: 'eq', values: ['g'] }] as const;
+      const values = [
+        { as: 'lines', fn: 'count' },
+        { as: 'total', fn: 'sum', path: 'n' },
+        { as: 'mean', fn: 'avg', path: 'n' },
+        { as: 'least', fn: 'min', path: 'n' },
+        { as: 'most', fn: 'max', path: 'n' },
+      ] as const;
+      const all = await col.aggregate({
+        where,
+        groupBy: ['c'],
+        values,
+        orderBy: [{ by: 'c', direction: 'asc' }],
+        isConsistent: true,
+      });
+      testMatch.same(all, {
+        groups: [
+          { keys: ['x'], values: { lines: 2, total: 5, mean: 2.5, least: 1, most: 4 } },
+          { keys: ['y'], values: { lines: 2, total: 2, mean: 2, least: 2, most: 2 } },
+          { keys: ['z'], values: { lines: 1, total: null, mean: null, least: null, most: null } },
+        ],
+        total: 3,
+      });
+      const having = await col.aggregate({
+        where,
+        groupBy: ['c'],
+        values: [{ as: 'total', fn: 'sum', path: 'n' }],
+        having: [{ as: 'total', op: 'gt', values: [2] }],
+        isConsistent: true,
+      });
+      testMatch.same(having, { groups: [{ keys: ['x'], values: { total: 5 } }], total: 1 });
+      const page = await col.aggregate({
+        where: [...where, { path: 'n', op: 'not-null' }],
+        groupBy: ['c'],
+        values: [{ as: 'total', fn: 'sum', path: 'n' }],
+        orderBy: [{ by: 'total', direction: 'desc' }],
+        limit: 1,
+        offset: 1,
+        isConsistent: true,
+      });
+      testMatch.same(page, { groups: [{ keys: ['y'], values: { total: 2 } }], total: 2 });
+      const whole = await col.aggregate({
+        where,
+        groupBy: [],
+        values: [
+          { as: 'lines', fn: 'count' },
+          { as: 'tagged', fn: 'count', path: 'k' },
+        ],
+        isConsistent: true,
+      });
+      testMatch.same(whole, { groups: [{ keys: [], values: { lines: 5, tagged: 1 } }], total: 1 });
+      const none = await col.aggregate({
+        where: [{ path: 't', op: 'eq', values: ['none'] }],
+        groupBy: [],
+        values: [{ as: 'lines', fn: 'count' }],
+        isConsistent: true,
+      });
+      testMatch.same(none.groups, [{ keys: [], values: { lines: 0 } }]);
+      await assert.rejects(
+        col.aggregate({ groupBy: ['c'], values, having: [{ as: 'nope', op: 'gt', values: [1] }] }),
+        DeveloperError,
+      );
+      await assert.rejects(
+        col.aggregate({ groupBy: ['c'], values, orderBy: [{ by: 'n', direction: 'asc' }] }),
+        DeveloperError,
+      );
+    });
+
+    test(`[entity-t102] or: branches of AND lists, also with any and nested or`, async () => {
+      await col.upsert('o:a', { t: 'o', owner: 'u1', lines: [{ sku: 'a' }] });
+      await col.upsert('o:b', { t: 'o', owner: 'u2', shared: true });
+      await col.upsert('o:c', { t: 'o', owner: 'u2', lines: [{ sku: 'b' }], s: 'xyz' });
+      await col.upsert('o:d', { t: 'o', owner: 'u3' });
+      const o = { path: 't', op: 'eq', values: ['o'] } as const;
+      const owner = (id: string): StoreWhere => ({ path: 'owner', op: 'eq', values: [id] });
+      testMatch.same(await keys(o, { or: [[owner('u1')], [{ path: 'shared', op: 'true' }]] }), [
+        'o:a',
+        'o:b',
+      ]);
+      // A branch is an AND list.
+      testMatch.same(
+        await keys(o, {
+          or: [[owner('u2'), { path: 'shared', op: 'undefined' }], [owner('u3')]],
+        }),
+        ['o:c', 'o:d'],
+      );
+      testMatch.same(
+        await keys(o, {
+          or: [
+            [{ any: 'lines', where: [{ path: 'sku', op: 'eq', values: ['a'] }] }],
+            [{ path: 's', op: 'ends', values: ['yz'] }],
+          ],
+        }),
+        ['o:a', 'o:c'],
+      );
+      // A nested or, beside other conditions.
+      testMatch.same(
+        await keys(
+          o,
+          { path: 'owner', op: 'not-eq', values: ['u3'] },
+          {
+            or: [[{ or: [[owner('u1')], [owner('u3')]] }], [{ path: 'shared', op: 'true' }]],
+          },
+        ),
+        ['o:a', 'o:b'],
+      );
+      assert.equal(
+        await col.count([o, { or: [[owner('u1')], [owner('u2')]] }], { isConsistent: true }),
+        3,
+      );
+      await assert.rejects(col.find({ where: [{ or: [[owner('u1')]] }] }), DeveloperError);
+      await assert.rejects(col.find({ where: [{ or: [[owner('u1')], []] }] }), DeveloperError);
+    });
+
+    test(`[entity-t103] select: only the paths asked for; lists whole, missing paths left out`, async () => {
+      await col.upsert('p:a', {
+        t: 'p',
+        name: 'A',
+        brand: { id: 'b1', name: 'Brand' },
+        tags: [{ id: 'x' }],
+        big: 'x'.repeat(100),
+      });
+      await col.upsert('p:b', { t: 'p', name: 'B' });
+      const found = await col.find({
+        where: [{ path: 't', op: 'eq', values: ['p'] }],
+        orderBy: [{ path: 'name', direction: 'asc' }],
+        select: ['name', 'brand.id', 'tags', 'nothing.here'],
+        isConsistent: true,
+      });
+      testMatch.same(
+        found.map((r) => [r.key, r.value]),
+        [
+          ['p:a', { name: 'A', brand: { id: 'b1' }, tags: [{ id: 'x' }] }],
+          ['p:b', { name: 'B' }],
+        ],
+      );
+      await assert.rejects(col.find({ select: ['bad path'] }), DeveloperError);
+    });
+
+    test(`[entity-t104] select: nulls and types kept, nested paths, a shorter path wins`, async () => {
+      await col.upsert('s:a', {
+        t: 's',
+        k: 1,
+        nil: null,
+        flag: false,
+        num: 2.5,
+        text: 'x "y" \\ z',
+        deep: { a: { b: 1, c: [1, { d: 2 }] }, e: 'f' },
+        scalar: 'top',
+        list: [{ id: 1 }],
+        empty: {},
+      });
+      await col.upsert('s:b', { t: 's', k: 2, deep: { e: null } });
+      const found = await col.find({
+        where: [{ path: 't', op: 'eq', values: ['s'] }],
+        orderBy: [{ path: 'k', direction: 'asc' }],
+        select: [
+          'nil',
+          'flag',
+          'num',
+          'text',
+          'deep.a.c',
+          'deep.e',
+          'deep.missing',
+          'deep.a.b',
+          'deep.a',
+        ],
+        isConsistent: true,
+      });
+      testMatch.same(
+        found.map((r) => r.value),
+        [
+          {
+            nil: null,
+            flag: false,
+            num: 2.5,
+            text: 'x "y" \\ z',
+            deep: { a: { b: 1, c: [1, { d: 2 }] }, e: 'f' },
+          },
+          { deep: { e: null } },
+        ],
+      );
+      const none = await col.find({
+        where: [{ path: 't', op: 'eq', values: ['s'] }],
+        select: [],
+        isConsistent: true,
+      });
+      testMatch.same(
+        none.map((r) => r.value),
+        [{}, {}],
+      );
+    });
+
+    test(`[entity-t105] a list index over the elements is made once; intersects and includes answer`, async () => {
+      await col.upsert('a:a', { t: 'a', acl: { tokens: ['r~1', 'r~2'] } });
+      await col.upsert('a:b', { t: 'a', acl: { tokens: ['r~3'] } });
+      await col.upsert('a:c', { t: 'a', acl: {} });
+      const index = { name: `ix_${col.name}_acl_tokens`, fields: ['acl.tokens'], isList: true };
+      await col.ensureIndex(index);
+      await col.ensureIndex(index);
+      const a = { path: 't', op: 'eq', values: ['a'] } as const;
+      testMatch.same(
+        await keys(a, { path: 'acl.tokens', op: 'intersects', values: ['r~2', 'r~3'] }),
+        ['a:a', 'a:b'],
+      );
+      testMatch.same(await keys(a, { path: 'acl.tokens', op: 'intersects', values: ['r~9'] }), []);
+      testMatch.same(
+        await keys(a, { path: 'acl.tokens', op: 'includes', values: ['r~1', 'r~2'] }),
+        ['a:a'],
+      );
+      testMatch.same(await keys(a, { path: 'acl.tokens', op: 'not-intersects', values: ['r~1'] }), [
+        'a:b',
+      ]);
+      await col.upsert('a:d', { t: 'a', acl: { tokens: ['r~2'] } });
+      testMatch.same(await keys(a, { path: 'acl.tokens', op: 'intersects', values: ['r~2'] }), [
+        'a:a',
+        'a:d',
+      ]);
+    });
+
+    test(`[entity-t106] a pattern's % _ and \\ match only themselves, * and ? any text`, async () => {
+      await col.upsert('w:a', { t: 'w', s: 'a%b' });
+      await col.upsert('w:b', { t: 'w', s: 'axxb' });
+      await col.upsert('w:c', { t: 'w', s: 'a_b' });
+      await col.upsert('w:d', { t: 'w', s: 'a\\b' });
+      const w = { path: 't', op: 'eq', values: ['w'] } as const;
+      const matching = (pattern: string): Promise<string[]> =>
+        keys(w, { path: 's', op: 'matches', values: [pattern] });
+      testMatch.same(await matching('a%b'), ['w:a']);
+      testMatch.same(await matching('a_b'), ['w:c']);
+      testMatch.same(await matching('a\\b'), ['w:d']);
+      testMatch.same(await matching('a?b'), ['w:a', 'w:c', 'w:d']);
+      testMatch.same(await matching('a*b'), ['w:a', 'w:b', 'w:c', 'w:d']);
+      testMatch.same(await matching('%'), []);
+      testMatch.same(await keys(w, { path: 's', op: 'not-matches', values: ['a_b'] }), [
+        'w:a',
+        'w:b',
+        'w:d',
+      ]);
+    });
+  });
+
+  describe(`transactions`, () => {
+    test(`[entity-t107] commits every write of the work`, async (ctx) => {
+      // A replica without transactions (ClickHouse) is written by one writer, never in one.
+      if (!col.store.capabilities.hasTransactions) {
+        ctx.skip();
+      }
+      await col.store.transaction(async (tx) => {
+        await tx.insert(col, 't1', { v: 1 });
+        await tx.insert(col, 't2', { v: 2 });
+        const read = await tx.get(col, 'k2');
+        if (read !== undefined) {
+          await tx.replace(col, read, { a: 'tx' });
+        }
+      });
+      testMatch.same(
+        (await col.getMany(['t1', 't2'])).map((r) => r?.value),
+        [{ v: 1 }, { v: 2 }],
+      );
+      testMatch.same((await col.get('k2'))?.value, { a: 'tx' });
+    });
+
+    test(`[entity-t108] a failing write rolls back the others and comes out as it was`, async (ctx) => {
+      if (!col.store.capabilities.hasTransactions) {
+        ctx.skip();
+      }
+      const error = await col.store
+        .transaction(async (tx) => {
+          await tx.insert(col, 't3', { v: 3 });
+          const read = await tx.get(col, 't1');
+          if (read !== undefined) {
+            await tx.remove(col, read);
+          }
+          await tx.insert(col, 't2', { v: 'again' });
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      assert.ok(error instanceof StoreExistsError);
+      assert.equal(await col.exists('t3'), false);
+      assert.equal(await col.exists('t1'), true);
+    });
+
+    test(`[entity-t109] a failed transaction keeps the writes others made meanwhile`, async (ctx) => {
+      if (!col.store.capabilities.hasTransactions) {
+        ctx.skip();
+      }
+      await col.insert('o1', { v: 1 });
+      const error = await col.store
+        .transaction(async (tx) => {
+          await tx.insert(col, 't4', { v: 4 });
+          // Another caller writes outside the transaction before it fails.
+          await col.remove('o1');
+          await col.insert('o2', { v: 2 });
+          await tx.insert(col, 't2', { v: 'again' });
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      assert.ok(error instanceof StoreExistsError);
+      assert.equal(await col.exists('t4'), false);
+      assert.equal(await col.exists('o1'), false);
+      assert.equal(await col.exists('o2'), true);
+    });
+
+    test(`[entity-t110] an error of the work's own comes out as it was thrown, never as a store error`, async (ctx) => {
+      if (!col.store.capabilities.hasTransactions) {
+        ctx.skip();
+      }
+      // A mistake of the work, after a write: it rolls back, the error stays the work's.
+      const own = new TypeError('not a store error');
+      const error = await col.store
+        .transaction(async (tx) => {
+          await tx.insert(col, 't5', { v: 5 });
+          throw own;
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      assert.equal(error, own);
+      assert.equal(await col.exists('t5'), false);
+    });
+  });
+
+  describe(`checks and failures`, () => {
+    test(`[entity-t111] refuses invalid keys, paths and conditions`, async () => {
+      await assert.rejects(col.get(''), DeveloperError);
+      await assert.rejects(col.find({ where: [{ path: 'a b', op: 'null' }] }), DeveloperError);
+      await assert.rejects(col.find({ where: [{ path: 'a', op: 'eq' }] }), DeveloperError);
+      await assert.rejects(
+        col.find({ where: [{ path: 'a', op: 'gt', values: [1, 'x'] }] }),
+        DeveloperError,
+      );
+      await assert.rejects(col.find({ limit: -1 }), DeveloperError);
+      await assert.rejects(col.increment('c', { delta: 0 }), DeveloperError);
+    });
+
+    test(`[entity-t112] answers a ping while connected`, async () => {
+      await assert.doesNotReject(col.store.ping());
+    });
+
+    test(
+      `[entity-t113] fails with StoreUnavailableError once closed`,
+      async () => {
+        await target?.dispose?.();
+        target = { collection: col };
+        await col.store.close();
+        await assert.rejects(col.get('k1'), StoreUnavailableError);
+        await assert.rejects(col.store.ping(), StoreUnavailableError);
+      },
+      SETUP_MS,
+    );
+
+    test(`[entity-t114] refuses paths through __proto__, constructor or prototype`, async () => {
+      for (const segment of ['__proto__', 'constructor', 'prototype']) {
+        await assert.rejects(
+          col.patch('k1', { set: { [`${segment}.polluted`]: 1 } }),
+          DeveloperError,
+        );
+        await assert.rejects(col.patch('k1', { set: { [`a.${segment}`]: 1 } }), DeveloperError);
+        await assert.rejects(col.patch('k1', { unset: [`${segment}.x`] }), DeveloperError);
+        await assert.rejects(
+          col.find({ where: [{ path: `${segment}.x`, op: 'null' }] }),
+          DeveloperError,
+        );
+      }
+      assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
+    });
+  });
+}
+
+/**
+ * Unique indexes, for every driver: `recordStoreUniqueSuite(2, 5, create)` after `recordStoreSuite`,
+ * on a collection of its own. A store with `hasUniqueIndexes` must enforce them; one without must
+ * refuse them.
+ */
+export function recordStoreUniqueSuite(
+  _file: number,
+  _section: number,
+  create: RecordStoreSuiteFactory,
+): void {
+  let target: RecordStoreSuiteTarget | undefined;
+  let col: StoreCollection;
+  const hasUnique = (): boolean => col.store.capabilities.hasUniqueIndexes;
+  const indexOf = async (call: Promise<unknown>): Promise<unknown> => {
+    const error = await call.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.ok(error instanceof StoreExistsError);
+    return error.params['index'];
+  };
+
+  describe(`unique indexes`, () => {
+    beforeAll(async () => {
+      target = await create(`unique_${String(process.pid)}_${String(Date.now())}`);
+      col = target.collection;
+    }, SETUP_MS);
+
+    afterAll(async () => {
+      if (target === undefined) {
+        return;
+      }
+      await target.dispose?.();
+      await col.store.close();
+    }, SETUP_MS);
+
+    const code = (): string => `ux_${col.name}_code`;
+    const scopeSku = (): string => `ux_${col.name}_scope_sku`;
+
+    test(`[entity-t115] a second record with the values fails with the index; missing values and records outside the condition do not count`, async (ctx) => {
+      if (!hasUnique()) {
+        ctx.skip();
+      }
+      const index = {
+        name: code(),
+        fields: ['code'],
+        unique: true,
+        where: [{ path: 'trashedAt', op: 'undefined' as const }],
+      };
+      await col.ensureIndex(index);
+      await col.ensureIndex(index);
+      await col.insert('a', { code: 'x' });
+      assert.equal(await indexOf(col.insert('b', { code: 'x' })), code());
+      assert.equal(await col.exists('b'), false);
+      await col.insert('c', { other: 1 });
+      await col.insert('d', { other: 2 });
+      await col.insert('t', { code: 'x', trashedAt: '2026-11-07' });
+    });
+
+    test(`[entity-t116] replace, patch and upsert are checked too`, async (ctx) => {
+      if (!hasUnique()) {
+        ctx.skip();
+      }
+      await col.insert('e', { code: 'y' });
+      assert.equal(await indexOf(col.replace('e', { code: 'x' })), code());
+      assert.equal(await indexOf(col.patch('e', { set: { code: 'x' } })), code());
+      assert.equal(await indexOf(col.upsert('f', { code: 'x' })), code());
+      testMatch.same((await col.get('e'))?.value, { code: 'y' });
+      await col.replace('e', { code: 'y', more: true });
+    });
+
+    test(`[entity-t117] a transaction that breaks it writes nothing`, async (ctx) => {
+      if (!hasUnique() || !col.store.capabilities.hasTransactions) {
+        ctx.skip();
+      }
+      const error = await col.store
+        .transaction(async (tx) => {
+          await tx.insert(col, 'g1', { code: 'w' });
+          await tx.insert(col, 'g2', { code: 'x' });
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      assert.ok(error instanceof StoreExistsError);
+      assert.equal(error.params['index'], code());
+      testMatch.same(await col.getMany(['g1', 'g2']), [undefined, undefined]);
+    });
+
+    test(`[entity-t118] several fields are unique together`, async (ctx) => {
+      if (!hasUnique()) {
+        ctx.skip();
+      }
+      await col.ensureIndex({ name: scopeSku(), fields: ['scope', 'sku'], unique: true });
+      await col.insert('h', { scope: 1, sku: 'z' });
+      await col.insert('i', { scope: 2, sku: 'z' });
+      await col.insert('n', { sku: 'z' });
+      assert.equal(await indexOf(col.insert('j', { scope: 1, sku: 'z' })), scopeSku());
+    });
+
+    test(`[entity-t119] a removed record frees its values`, async (ctx) => {
+      if (!hasUnique()) {
+        ctx.skip();
+      }
+      await col.remove('a');
+      await col.insert('b', { code: 'x' });
+    });
+
+    test(`[entity-t120] an index the records already break is not made`, async (ctx) => {
+      if (!hasUnique()) {
+        ctx.skip();
+      }
+      await col.insert('k', { dup: 1 });
+      await col.insert('l', { dup: 1 });
+      await assert.rejects(
+        col.ensureIndex({ name: `ux_${col.name}_dup`, fields: ['dup'], unique: true }),
+        StoreExistsError,
+      );
+      await col.insert('m', { dup: 1 });
+    });
+
+    test(`[entity-t121] a store without unique indexes refuses one`, async (ctx) => {
+      if (hasUnique()) {
+        ctx.skip();
+      }
+      await assert.rejects(
+        col.ensureIndex({ name: `ux_${col.name}_code`, fields: ['code'], unique: true }),
+        DeveloperError,
+      );
+    });
+  });
+}
