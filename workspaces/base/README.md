@@ -51,6 +51,48 @@ const store = recordStores.get('main');
 - Tests use `MemoryRecordStore` of `@leyyo/record/testing`; every store runs the shared suites of
   `@leyyo/record-testing`.
 
+## Connection scope
+
+`store.connectionScope` (`RecordConnectionScope`) says how long the client under a store lives:
+`process`, one client shared by every call until shutdown (Node.js), or `request`, one client per
+request, for a runtime that forbids reusing a socket across requests (Cloudflare Workers). The
+memory store is always `process`; a store over a connection of another package
+(`PooledRecordStore`: the document and SQL adapters, ClickHouse of leyyo/entity-mono) takes the `connectionScope` of
+that connection (`@leyyo/sql`, `@leyyo/document`), `process` when it does not say (entity-t644).
+
+- With `request`, what `native` of the connection holds (the client of the driver's library) may
+  belong to the current request only: read it where it is used, never keep it in a field or across
+  requests. The connection itself (`store.native`) is one object for the process.
+- An adapter says which scopes it runs on with the protected getter `connectionScopes`; every
+  adapter today runs `process` only. A store whose connection has a scope its adapter does not run
+  stops the start at `connect` with the developer error `leyyo.record.store.unsupported-scope`
+  (params `store`, `tech`, `adapter`, `scope`, `scopes`), so a client per request is never kept
+  for the process (entity-t644). Leave `connectionScope` out of the options of that connection.
+- An adapter author adds `request` only when the adapter never keeps the client beyond a request
+  (its statements and transactions included); `connectionScopes` is a getter, since `connect`
+  asks it:
+  ```ts
+  class MyRecordStore extends PooledRecordStore<MyConnection> {
+    protected override get connectionScopes(): readonly RecordConnectionScope[] {
+      return ['process', 'request'];
+    }
+  }
+  ```
+- `RecordConnectionScopeItems` lists the values; the literal is defined as
+  `leyyo.record.RecordConnectionScope`, with a text per value.
+
+## Health and metrics
+
+`RecordStoreHost` opens every attached store at the start and gives it a non-critical health check,
+`record-store-<name>`
+(`ping()` of the store), registered once per process through `healthChecks` of `@leyyo/core` (entity-t385, entity-t386). A
+store that cannot be reached makes the service `DEGRADED`, not `DOWN`; the report shows the
+store's connection (`required`, `usedBy`). The check runs once the application has imported
+`@leyyo/app-infra`, which plugs itself into the core; `@leyyo/record` never depends on it (entity-t750). The
+package has no metrics of its own: the stores measure through the areas they are built on
+(`@leyyo/document`, `@leyyo/sql`, ...). Tests read the check from the recorder of
+`testTool.infra()` (`@leyyo/core/testing`).
+
 ## Record collections
 
 System records on any record store of `@leyyo/record`: the jobs, deliveries, leases, upload parts

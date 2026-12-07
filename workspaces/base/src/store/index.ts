@@ -22,6 +22,8 @@ export {
   type RecordConnectionScope,
 } from './record-connection-scope.ts';
 export { recordStores, type RecordStores } from './pool.ts';
+export { RecordStoreHost } from './host.ts';
+export { storeMatcher, type StoreMatcher } from './matcher.ts';
 export { storePatcher, type StorePatcher } from './patcher.ts';
 export {
   PooledRecordStore,

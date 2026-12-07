@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The records of the Leyyo platform: one contract for leyyo's own persistence (keys, revisions, claims, TTL, the clock, the schema) and its stores on every database",
   "keywords": [
     "leyyo",
