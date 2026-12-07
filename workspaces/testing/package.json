@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-testing",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The shared tests of the record packages of the Leyyo platform, on Vitest (recordStoreSuite, recordStoreUniqueSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",

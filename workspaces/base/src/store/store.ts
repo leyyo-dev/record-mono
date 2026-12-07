@@ -65,6 +65,9 @@ export interface StoreTransaction {
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 
+/** The store of every transaction that `RecordStore.transaction` hands to its work. */
+const TRANSACTION_STORES = new WeakMap<StoreTransaction, RecordStore>();
+
 /**
  * A named store where repositories keep their records, on any kind of database: an adapter of
  * `@leyyo/record-couchbase`, `@leyyo/record-postgres`, ... or the memory store of
@@ -188,6 +191,14 @@ export abstract class RecordStore<N = unknown> {
   }
 
   /**
+   * The store whose `transaction` handed out `tx`, or `undefined` for a transaction made another
+   * way; a record collection joins a transaction of its own store only.
+   */
+  static ofTransaction(tx: StoreTransaction): RecordStore | undefined {
+    return TRANSACTION_STORES.get(tx);
+  }
+
+  /**
    * Runs the work in a transaction; an error thrown by the work rolls it back and comes out as it
    * was thrown.
    * @throws {DeveloperError} `leyyo.record.store.no-transactions` when the adapter has none.
@@ -227,6 +238,7 @@ export abstract class RecordStore<N = unknown> {
             replace: (c, record, value) => watch(() => tx.replace(c, record, value)),
             remove: (c, record) => watch(() => tx.remove(c, record)),
           };
+          TRANSACTION_STORES.set(watched, this);
           try {
             return await work(watched);
           } catch (e) {

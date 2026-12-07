@@ -6,6 +6,7 @@ import {
   RecordCollection,
   RecordConflictError,
   recordStores,
+  type StoreTransaction,
   type RecordCollectionOptions,
   type RecordStore,
   type StoreValue,
@@ -149,6 +150,101 @@ export function recordCollectionSuite(create: RecordCollectionSuiteFactory): voi
       },
       SETUP_MS,
     );
+
+    test('[entity-t805] a transaction writes two collections together, or neither when its work fails', async () => {
+      const jobs = await define('tx_jobs');
+      const marks = await define('tx_marks');
+      const store = recordStores.get(target?.store.name);
+      if (!store.capabilities.hasTransactions) {
+        const error = await testTool.rejectionOf(() => jobs.transaction(() => Promise.resolve()));
+        assert.ok(error instanceof DeveloperError);
+        assert.equal(error.message.includes('no transactions'), true);
+        return;
+      }
+      await store.transaction(async (tx) => {
+        await jobs.join(tx).upsert('a', { state: 'new', n: 1 });
+        await marks.join(tx).upsert('a', { state: 'seen', n: 1 });
+      });
+      assert.equal((await jobs.get('a'))?.value.n, 1);
+      assert.equal((await marks.get('a'))?.value.state, 'seen');
+      const failure = new DeveloperError('suite.work-failed', 'the work failed');
+      const thrown = await testTool.rejectionOf(() =>
+        store.transaction(async (tx) => {
+          await jobs.join(tx).modify('a', (v) => ({ state: 'new', n: (v?.n ?? 0) + 1 }));
+          await marks.join(tx).insertIfAbsent('b', { state: 'seen', n: 2 });
+          throw failure;
+        }),
+      );
+      assert.equal(thrown, failure);
+      assert.equal((await jobs.get('a'))?.value.n, 1);
+      assert.equal(await marks.get('b'), undefined);
+    });
+
+    test('[entity-t806] the view of a transaction reads its own writes and refuses a stale revision', async () => {
+      const records = await define('tx_view');
+      if (!recordStores.get(target?.store.name).capabilities.hasTransactions) {
+        return;
+      }
+      const first = await records.upsert('a', { state: 'new', n: 1 });
+      const seen = await records.transaction(async (view) => {
+        const kept = await view.insertIfAbsent('a', { state: 'other', n: 9 });
+        assert.equal(kept.isInserted, false);
+        assert.equal(kept.value.n, 1);
+        assert.equal((await view.insertIfAbsent('b', { state: 'new', n: 2 })).isInserted, true);
+        assert.equal((await view.get('b'))?.value.n, 2);
+        await view.update('a', { state: 'done', n: 3 }, first.revision);
+        assert.equal(await view.modify('b', () => undefined), undefined);
+        return (await view.get('a'))?.value.n;
+      });
+      assert.equal(seen, 3);
+      assert.equal(await records.get('b'), undefined);
+      const stale = await testTool.rejectionOf(() =>
+        records.transaction(async (view) => {
+          await view.upsert('c', { state: 'new', n: 4 });
+          await view.update('a', { state: 'late', n: 5 }, first.revision);
+        }),
+      );
+      assert.ok(stale instanceof RecordConflictError);
+      assert.equal(await records.get('c'), undefined);
+      assert.equal((await records.get('a'))?.value.n, 3);
+      const gone = await testTool.rejectionOf(() =>
+        records.transaction((view) => view.remove('missing')),
+      );
+      assert.ok(gone instanceof RecordConflictError);
+    });
+
+    test('[entity-t807] a collection joins only a transaction of its own store', async () => {
+      const records = await define('tx_foreign');
+      const made: StoreTransaction = {
+        get: () => Promise.resolve(undefined),
+        insert: () => Promise.resolve(),
+        replace: () => Promise.resolve(),
+        remove: () => Promise.resolve(),
+      };
+      const error = testTool.codeOf(() => {
+        records.join(made);
+      });
+      assert.equal(error, 'leyyo.record.foreign-transaction');
+    });
+
+    test('[entity-t808] an expired record reads as missing in a transaction and gives way to an insert', async () => {
+      const records = await define('tx_ttl', { ttl: 'expiresAt' });
+      if (!recordStores.get(target?.store.name).capabilities.hasTransactions) {
+        return;
+      }
+      const now = await records.now();
+      await records.insertIfAbsent('old', { state: 'x', n: 1, expiresAt: now - 1_000 });
+      await records.transaction(async (view) => {
+        assert.equal(await view.get('old'), undefined);
+        const made = await view.insertIfAbsent('old', {
+          state: 'y',
+          n: 2,
+          expiresAt: now + 600_000,
+        });
+        assert.equal(made.isInserted, true);
+      });
+      assert.equal((await records.get('old'))?.value.n, 2);
+    });
 
     test('[entity-t697] finds by indexed fields within a limit', async () => {
       const records = await define('queries');

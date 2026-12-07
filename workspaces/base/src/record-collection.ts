@@ -7,12 +7,13 @@ import {
   StoreChangedError,
   StoreExistsError,
   StoreMissingError,
-  type RecordStore,
   type StoreClaimPaths,
   type StoreCollection,
   type StoreCondition,
   type StoreOrder,
+  RecordStore,
   type StoreRecord,
+  type StoreTransaction,
   type StoreValue,
   type StoreWhere,
 } from './store/index.ts';
@@ -74,6 +75,49 @@ export interface RecordInsert<T extends StoreValue = StoreValue> {
   readonly isInserted: boolean;
   /** The inserted record, or the one that was there. */
   readonly record: SystemRecord<T>;
+}
+
+/** What `insertIfAbsent` of a transaction view did; the revision is known only after commit. */
+export interface RecordTransactionInsert<T extends StoreValue = StoreValue> {
+  readonly isInserted: boolean;
+  /** The inserted value, or the value that was there. */
+  readonly value: T;
+}
+
+/**
+ * A record collection inside a transaction of its store (`collection.join(tx)`): its reads see the
+ * transaction's own writes, and its writes happen with the rest of the transaction or not at all.
+ * Nothing runs again inside it: a write that loses a race is a `RecordConflictError` that rolls the
+ * whole transaction back, and the caller runs the transaction again if it wants to. Writes return
+ * no revision; a record read after the commit has it.
+ */
+export interface RecordTransactionView<T extends StoreValue = StoreValue> {
+  /** The record of the key as the transaction sees it, or `undefined` (also when it expired). */
+  get(key: string): Promise<SystemRecord<T> | undefined>;
+  /**
+   * Inserts the record unless one of the key is there (an expired one is removed first).
+   * @throws {StoreExistsError} When a unique index of the value is taken (some stores at commit).
+   */
+  insertIfAbsent(key: string, value: T): Promise<RecordTransactionInsert<T>>;
+  /**
+   * Replaces the record when it is at `revision`.
+   * @throws {RecordConflictError} When the record is at another revision, or gone.
+   */
+  update(key: string, value: T, revision: string): Promise<void>;
+  /**
+   * Removes the record when it is at `revision`; without a revision, as it is.
+   * @throws {RecordConflictError} When the record is at another revision, or gone.
+   */
+  remove(key: string, revision?: string): Promise<void>;
+  /** Writes the record whether or not one of the key is there. */
+  upsert(key: string, value: T): Promise<void>;
+  /**
+   * Reads the record, hands its value (`undefined` when missing or expired) to `change` and writes
+   * what comes back: inserts, replaces, or removes the record for `undefined`. Runs once; returns
+   * the value written.
+   */
+  modify(key: string, change: (current: T | undefined) => T): Promise<T>;
+  modify(key: string, change: (current: T | undefined) => T | undefined): Promise<T | undefined>;
 }
 
 /**
@@ -240,7 +284,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   }
 
   /**
-   * The name of the table or collection: the prefix (`LEYYO_TABLE_PREFIX`, `leyyo_` by default),
+   * The name of the table or collection: the prefix (`RECORD_TABLE_PREFIX`, `leyyo_` by default),
    * the namespace and the name: `leyyo_delayed_jobs`.
    * @throws {DeveloperError} `leyyo.record.invalid-prefix`,
    * `leyyo.record.invalid-name`.
@@ -254,7 +298,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
         {
           prefix,
           hint: 'The prefix starts the name of every system table and collection; names are snake_case on every database.',
-          fix: 'Set LEYYO_TABLE_PREFIX to a value like acme_, or leave it out for leyyo_.',
+          fix: 'Set RECORD_TABLE_PREFIX to a value like acme_, or leave it out for leyyo_.',
         },
       );
     }
@@ -508,6 +552,83 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   }
 
   /**
+   * This collection inside a transaction of its store, opened with `store.transaction(...)` of
+   * the record store; several collections of one store join the same transaction:
+   * `recordStores.get().transaction(async (tx) => { await jobs.join(tx).upsert(...); ... })`.
+   * @throws {DeveloperError} `leyyo.record.foreign-transaction` when the transaction is not one of
+   * this collection's store.
+   */
+  join(tx: StoreTransaction): RecordTransactionView<T> {
+    const collection = this._ready();
+    const owner = RecordStore.ofTransaction(tx);
+    if (owner !== collection.store) {
+      throw new DeveloperError(
+        'leyyo.record.foreign-transaction',
+        `The record collection ${this.table} joins a transaction of another store`,
+        {
+          collection: this.table,
+          store: collection.store.name,
+          ...(owner === undefined ? {} : { transactionStore: owner.name }),
+          hint: 'A record collection writes only in a transaction of its own record store, handed out by its transaction(...).',
+          fix: `Open the transaction with recordStores.get('${collection.store.name}').transaction(...), or put the collections on one store.`,
+        },
+      );
+    }
+    const modify = (
+      key: string,
+      change: (current: T | undefined) => T | undefined,
+    ): Promise<T | undefined> => this._txModify(tx, collection, key, change);
+    return {
+      get: async (key) => {
+        const found = await this._txRead(tx, collection, key);
+        return found?.isLive === true ? this._record(found.record) : undefined;
+      },
+      insertIfAbsent: async (key, value) => {
+        const found = await this._txRead(tx, collection, key);
+        if (found?.isLive === true) {
+          return { isInserted: false, value: found.record.value as T };
+        }
+        if (found !== undefined) {
+          await this._txConflicts(key, () => tx.remove(collection, found.record));
+        }
+        await tx.insert(collection, key, value);
+        return { isInserted: true, value };
+      },
+      update: async (key, value, revision) => {
+        const found = await this._txAt(tx, collection, key, revision);
+        await this._txConflicts(key, () => tx.replace(collection, found, value));
+      },
+      remove: async (key, revision) => {
+        const found = await this._txAt(tx, collection, key, revision);
+        await this._txConflicts(key, () => tx.remove(collection, found));
+      },
+      upsert: async (key, value) => {
+        await modify(key, () => value);
+      },
+      modify: modify as RecordTransactionView<T>['modify'],
+    };
+  }
+
+  /**
+   * Runs the work in a transaction of the store with this collection joined to it: either every
+   * write of the work happens or none. Use `store.transaction(...)` and `join` for several
+   * collections. A lost race, in the work or at the commit, is a `RecordConflictError`; nothing
+   * runs again.
+   * @throws {DeveloperError} `leyyo.record.store.no-transactions` when the store has none.
+   */
+  async transaction<R>(work: (view: RecordTransactionView<T>) => Promise<R>): Promise<R> {
+    const store = this._ready().store;
+    try {
+      return await store.transaction((tx) => work(this.join(tx)));
+    } catch (e) {
+      if (e instanceof StoreChangedError || e instanceof StoreMissingError) {
+        throw RecordConflictError.from(e, { key: e.params['key'], collection: this.table });
+      }
+      throw e;
+    }
+  }
+
+  /**
    * The records that match, on indexed fields only, without the expired ones; a page of them with
    * `offset`, only some fields with `select`.
    * @throws {DeveloperError} `leyyo.record.not-indexed`, `leyyo.record.invalid-limit`.
@@ -666,6 +787,71 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
       this._collection = store.collection(this.table);
     }
     return this._collection;
+  }
+
+  /** Reads a record in the transaction, with whether it is live (not expired). */
+  private async _txRead(
+    tx: StoreTransaction,
+    collection: StoreCollection,
+    key: string,
+  ): Promise<{ readonly record: StoreRecord; readonly isLive: boolean } | undefined> {
+    const record = await tx.get(collection, key);
+    if (record === undefined) {
+      return undefined;
+    }
+    return { record, isLive: !(await this._isExpired(record.value)) };
+  }
+
+  /** The live record of the key at `revision` (any revision without one), or a conflict. */
+  private async _txAt(
+    tx: StoreTransaction,
+    collection: StoreCollection,
+    key: string,
+    revision: string | undefined,
+  ): Promise<StoreRecord> {
+    const found = await this._txRead(tx, collection, key);
+    if (
+      found?.isLive !== true ||
+      (revision !== undefined && (found.record.cas ?? '') !== revision)
+    ) {
+      throw new RecordConflictError({ key, collection: this.table });
+    }
+    return found.record;
+  }
+
+  /** One read and one write of `modify` in a transaction. */
+  private async _txModify(
+    tx: StoreTransaction,
+    collection: StoreCollection,
+    key: string,
+    change: (current: T | undefined) => T | undefined,
+  ): Promise<T | undefined> {
+    const found = await this._txRead(tx, collection, key);
+    const next = change(found?.isLive === true ? (found.record.value as T) : undefined);
+    if (found === undefined) {
+      if (next !== undefined) {
+        await tx.insert(collection, key, next);
+      }
+      return next;
+    }
+    if (next === undefined) {
+      await this._txConflicts(key, () => tx.remove(collection, found.record));
+      return undefined;
+    }
+    await this._txConflicts(key, () => tx.replace(collection, found.record, next));
+    return next;
+  }
+
+  /** A write in a transaction: a moved or missing record is a `RecordConflictError`. */
+  private async _txConflicts(key: string, call: () => Promise<void>): Promise<void> {
+    try {
+      await call();
+    } catch (e) {
+      if (e instanceof StoreChangedError || e instanceof StoreMissingError) {
+        throw RecordConflictError.from(e, { key, collection: this.table });
+      }
+      throw e;
+    }
   }
 
   private _record(found: StoreRecord): SystemRecord<T> {

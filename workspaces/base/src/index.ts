@@ -13,6 +13,8 @@ export {
   type RecordExpireOptions,
   type RecordIndex,
   type RecordInsert,
+  type RecordTransactionInsert,
+  type RecordTransactionView,
   type RecordQuery,
   type RecordStartOptions,
   type SystemRecord,

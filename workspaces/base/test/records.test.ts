@@ -185,7 +185,7 @@ describe('definitions', () => {
     );
   });
 
-  test('[entity-t703] the prefix comes from LEYYO_TABLE_PREFIX; one that is not snake_case stops the start', async () => {
+  test('[entity-t703] the prefix comes from RECORD_TABLE_PREFIX; one that is not snake_case stops the start', async () => {
     await open();
     config.$testSet(RecordsConfig, { tablePrefix: 'acme_' });
     const jobs = RecordCollection.define({ namespace: 'delayed', name: 'jobs' });

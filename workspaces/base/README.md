@@ -125,7 +125,7 @@ export const jobs = RecordCollection.define<Job>({
 ```
 
 - **Names.** The table or collection is `{prefix}{namespace}_{name}`; the prefix is
-  `LEYYO_TABLE_PREFIX` (`RecordsConfig`), `leyyo_` by default, snake_case ending with `_`, or empty.
+  `RECORD_TABLE_PREFIX` (`RecordsConfig`), `leyyo_` by default, snake_case ending with `_`, or empty.
   Indexes are `ix_{table}_{index}`. Every part is snake_case and every name at most 63 characters
   (PostgreSQL's limit, the shortest): a name that breaks it is the developer error
   `leyyo.record.invalid-name` at `define` (checked with the default prefix) and again at
@@ -205,6 +205,8 @@ config.get(DelayedSchemaConfig).onStart`; its `false` keeps the start from makin
 | `remove(key, revision?)`                             | removes at the revision read, or as it is without one; `RecordConflictError` the same way                                                   |
 | `upsert(key, value)`                                 | writes the record whether or not one is there; a lost race reads and writes again                                                           |
 | `modify(key, change)`                                | reads, hands the value to `change`, writes what comes back at that revision (inserts, replaces, or removes on `undefined`); again on a race |
+| `join(tx)`                                           | the collection inside a transaction of its store (below)                                                                                    |
+| `transaction(work)`                                  | runs `work` with the collection joined to a new transaction of its store                                                                    |
 | `find({ where, orderBy, limit, offset?, select? })`  | the live records; conditions and orders only on indexed fields (`leyyo.record.not-indexed`), `limit` 1 to 1000, a page with `offset`        |
 | `count(where?)`                                      | how many live records match, on indexed fields: the total of a paged list                                                                   |
 | `claimDue({ limit, leaseMs, token?, where?, now? })` | claims the due records atomically (below), at the store's clock or at `now`                                                                 |
@@ -246,6 +248,39 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
 - **Clock.** `now()` reads the store's clock and keeps its offset to the process clock for
   `clockRefreshMs` (10 s by default; `0` reads it every time), so due times, leases and TTLs are
   compared with one clock on every pod.
+
+### Transactions
+
+A collection joins a transaction of its record store with `join(tx)`: its reads see the
+transaction's own writes, and its writes happen with the rest of the transaction or not at all.
+Several collections of one store join the same transaction:
+
+```ts
+await recordStores.get().transaction(async (tx) => {
+  await jobs.join(tx).upsert(jobKey, job);
+  await marks.join(tx).insertIfAbsent(markKey, mark);
+});
+
+// One collection alone:
+await jobs.transaction(async (view) => {
+  const found = await view.get(jobKey);
+  await view.modify(jobKey, (v) => ({ ...v, state: 'done' }));
+});
+```
+
+- The view has `get`, `insertIfAbsent`, `update`, `remove`, `upsert` and `modify`, as the
+  collection has; an expired record reads as missing there too (entity-t805 to entity-t808).
+- Nothing runs again inside a transaction: a record at another revision, or gone, is a
+  `RecordConflictError` that rolls the whole transaction back, also when the database finds the
+  race at the commit; the caller runs the transaction again if it wants to, with work that
+  depends only on what it reads. `modify` there runs `change` once.
+- Writes return no revision (the database gives it at the commit); `insertIfAbsent` returns
+  `isInserted` and the value. Read the record after the commit for its revision.
+- A collection joins only a transaction of its own store (`leyyo.record.foreign-transaction`). A
+  store without transactions (ClickHouse) refuses `transaction` with
+  `leyyo.record.store.no-transactions`; `store.capabilities.hasTransactions` says which have them.
+- An area whose records must be written with the caller's own work takes the caller's
+  transaction and joins it, instead of writing on its own afterwards.
 
 ### Store capabilities
 
