@@ -205,6 +205,7 @@ config.get(DelayedSchemaConfig).onStart`; its `false` keeps the start from makin
 | `remove(key, revision?)`                             | removes at the revision read, or as it is without one; `RecordConflictError` the same way                                                   |
 | `upsert(key, value)`                                 | writes the record whether or not one is there; a lost race reads and writes again                                                           |
 | `modify(key, change)`                                | reads, hands the value to `change`, writes what comes back at that revision (inserts, replaces, or removes on `undefined`); again on a race |
+| `insertMany(entries)`                                | `insertIfAbsent` of each `{ key, value }`, in order: in one transaction, all or none, where the store has them; else one by one (record-t9) |
 | `join(tx)`                                           | the collection inside a transaction of its store (below)                                                                                    |
 | `transaction(work)`                                  | runs `work` with the collection joined to a new transaction of its store                                                                    |
 | `find({ where, orderBy, limit, offset?, select? })`  | the live records; conditions and orders only on indexed fields (`leyyo.record.not-indexed`), `limit` 1 to 1000, a page with `offset`        |
@@ -249,6 +250,20 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
   `clockRefreshMs` (10 s by default; `0` reads it every time), so due times, leases and TTLs are
   compared with one clock on every pod.
 
+### Durability
+
+A store is `durable` (it keeps its records across a restart of its database: every SQL and
+document store, and the memory store as their stand-in in tests) or `ephemeral` (it may lose them:
+a cache without disk). A collection says how long its records must live with `durability`:
+`durable` by default, so an `ephemeral` store stops its first use with
+`leyyo.record.store.ephemeral` (the outbox, flow runs, delayed jobs, scheduler runs, webhook
+deliveries); `durability: 'ephemeral'` takes either, for state that may be lost (locks,
+idempotency keys, rate counters, sessions). An adapter says its own with the `durability` getter
+of `RecordStore` (record-t8).
+
+`insertMany` writes its records with one statement each, in one transaction; a native
+multi-row insert is added when a measurement asks for it.
+
 ### Transactions
 
 A collection joins a transaction of its record store with `join(tx)`: its reads see the
@@ -268,7 +283,7 @@ await jobs.transaction(async (view) => {
 });
 ```
 
-- The view has `get`, `insertIfAbsent`, `update`, `remove`, `upsert` and `modify`, as the
+- The view has `get`, `insertIfAbsent`, `update`, `remove`, `upsert`, `modify` and `insertMany`, as the
   collection has; an expired record reads as missing there too (entity-t805 to entity-t808).
 - Nothing runs again inside a transaction: a record at another revision, or gone, is a
   `RecordConflictError` that rolls the whole transaction back, also when the database finds the

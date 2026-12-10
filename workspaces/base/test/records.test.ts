@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, DeveloperError } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { documents } from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
-import { recordStores, type StoreRecordCapabilities } from '@leyyo/record';
+import { recordStores, type StoreDurability, type StoreRecordCapabilities } from '@leyyo/record';
 import { MemoryRecordStore, MemoryStoreSetup } from '@leyyo/record/testing';
 import { DocumentRecordStore, DocumentRecordStoreSetup } from '@leyyo/record-document';
 import type { DocumentRecordStoreOptions } from '@leyyo/record-document';
@@ -49,6 +49,17 @@ class NoClaimStore extends MemoryRecordStore {
 
   override get recordCapabilities(): StoreRecordCapabilities {
     return { claimDue: 'none', expire: 'fallback', clock: 'native' };
+  }
+}
+
+/** A memory store that stands for one that may lose its records (a cache without disk). */
+class EphemeralStore extends MemoryRecordStore {
+  static override create(name?: string): MemoryStoreSetup {
+    return new MemoryStoreSetup(name, (_o, n) => new EphemeralStore(n, true, false, Date.now));
+  }
+
+  override get durability(): StoreDurability {
+    return 'ephemeral';
   }
 }
 
@@ -235,6 +246,22 @@ describe('definitions', () => {
     assert.ok(error instanceof DeveloperError);
     assert.equal(error.params['capability'], 'claimDue');
     assert.match(error.message, /claimDue/);
+  });
+
+  test('[record-t8] a collection that must keep its records refuses an ephemeral store; one that may lose them takes it', async () => {
+    await open(EphemeralStore.create());
+    const jobs = RecordCollection.define({ namespace: 'delayed', name: 'jobs' });
+    const error = await testTool.rejectionOf(jobs.start());
+    assert.ok(error instanceof DeveloperError);
+    assert.equal(error.message.includes('may lose its records'), true);
+    testMatch.like(error.params, { store: 'main', collection: 'delayed.jobs' });
+    const locks = RecordCollection.define({
+      namespace: 'lock',
+      name: 'leases',
+      durability: 'ephemeral',
+    });
+    await locks.start();
+    assert.equal((await locks.insertIfAbsent('a', { n: 1 })).isInserted, true);
   });
 
   test('[entity-t705] queries only on indexes and within a limit; claims and expiry only when defined', async () => {

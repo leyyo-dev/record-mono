@@ -10,6 +10,7 @@ import {
   type StoreClaimPaths,
   type StoreCollection,
   type StoreCondition,
+  type StoreDurability,
   type StoreOrder,
   RecordStore,
   type StoreRecord,
@@ -61,6 +62,18 @@ export interface RecordCollectionOptions {
    * no function) falls back to `SCHEMA_ON_START`, else on in `development` and `test` only.
    */
   readonly schemaOnStart?: () => boolean | undefined;
+  /**
+   * How long the records must live: `durable` (the default) refuses an `ephemeral` store at the
+   * first use, with `leyyo.record.store.ephemeral`; `ephemeral` takes either, for state that may be
+   * lost (locks, idempotency keys, rate counters, sessions).
+   */
+  readonly durability?: StoreDurability;
+}
+
+/** A record to insert with `insertMany`. */
+export interface RecordEntry<T extends StoreValue = StoreValue> {
+  readonly key: string;
+  readonly value: T;
 }
 
 /** A record as read or written: its key, its body and the revision that guards the next write. */
@@ -118,6 +131,11 @@ export interface RecordTransactionView<T extends StoreValue = StoreValue> {
    */
   modify(key: string, change: (current: T | undefined) => T): Promise<T>;
   modify(key: string, change: (current: T | undefined) => T | undefined): Promise<T | undefined>;
+  /**
+   * `insertIfAbsent` of each record, in order; a key given twice is inserted once.
+   * @throws {StoreExistsError} When a unique index of a value is taken (some stores at commit).
+   */
+  insertMany(entries: readonly RecordEntry<T>[]): Promise<RecordTransactionInsert<T>[]>;
 }
 
 /**
@@ -552,6 +570,30 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   }
 
   /**
+   * Inserts several records, each unless one of its key is there, as `insertIfAbsent` does; for the
+   * areas that write many at once (outbox events, file chunks). On a store with transactions they
+   * go in one, all or none; elsewhere one by one in order, so a failure leaves those before it.
+   * A key given twice is inserted once. The results keep the order of the entries; they carry no
+   * revision, which a store with transactions knows only after the commit.
+   * @throws {StoreExistsError} When a unique index of a value is taken by another record.
+   * @throws {RecordConflictError} When a race of the transaction is lost (it ran once).
+   */
+  async insertMany(entries: readonly RecordEntry<T>[]): Promise<RecordTransactionInsert<T>[]> {
+    if (entries.length === 0) {
+      return [];
+    }
+    if (this._ready().store.capabilities.hasTransactions) {
+      return this.transaction((view) => view.insertMany(entries));
+    }
+    const out: RecordTransactionInsert<T>[] = [];
+    for (const e of entries) {
+      const { isInserted, record } = await this.insertIfAbsent(e.key, e.value);
+      out.push({ isInserted, value: record.value });
+    }
+    return out;
+  }
+
+  /**
    * This collection inside a transaction of its store, opened with `store.transaction(...)` of
    * the record store; several collections of one store join the same transaction:
    * `recordStores.get().transaction(async (tx) => { await jobs.join(tx).upsert(...); ... })`.
@@ -578,7 +620,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
       key: string,
       change: (current: T | undefined) => T | undefined,
     ): Promise<T | undefined> => this._txModify(tx, collection, key, change);
-    return {
+    const view: RecordTransactionView<T> = {
       get: async (key) => {
         const found = await this._txRead(tx, collection, key);
         return found?.isLive === true ? this._record(found.record) : undefined;
@@ -606,7 +648,15 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
         await modify(key, () => value);
       },
       modify: modify as RecordTransactionView<T>['modify'],
+      insertMany: async (entries) => {
+        const out: RecordTransactionInsert<T>[] = [];
+        for (const e of entries) {
+          out.push(await view.insertIfAbsent(e.key, e.value));
+        }
+        return out;
+      },
     };
+    return view;
   }
 
   /**
@@ -775,6 +825,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   private _ready(): StoreCollection {
     if (this._collection === undefined) {
       const store = recordStores.get(this.options.store);
+      store.needDurability(this.options.durability ?? 'durable', this._label);
       if (this.options.ttl !== undefined || this.options.claims !== undefined) {
         store.need('clock');
       }

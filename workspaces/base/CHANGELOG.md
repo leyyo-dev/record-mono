@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (2026-12-10)
+
+Record: store durability, insertMany on collections and transaction views
+
 ## 0.1.3 (2026-12-10)
 
 Record: a partial CAS claim clears only its own leases; memory transactions keep concurrent writes

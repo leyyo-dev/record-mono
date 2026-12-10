@@ -213,6 +213,42 @@ export function recordCollectionSuite(create: RecordCollectionSuiteFactory): voi
       assert.ok(gone instanceof RecordConflictError);
     });
 
+    test('[record-t9] insertMany inserts each absent key once, in order; on a store with transactions all or none', async () => {
+      const records = await define('many');
+      assert.deepEqual(await records.insertMany([]), []);
+      await records.upsert('b', { state: 'old', n: 0 });
+      const out = await records.insertMany([
+        { key: 'a', value: { state: 'new', n: 1 } },
+        { key: 'b', value: { state: 'new', n: 2 } },
+        { key: 'a', value: { state: 'new', n: 3 } },
+        { key: 'c', value: { state: 'new', n: 4 } },
+      ]);
+      assert.deepEqual(
+        out.map((i) => [i.isInserted, i.value.n]),
+        [
+          [true, 1],
+          [false, 0],
+          [false, 1],
+          [true, 4],
+        ],
+      );
+      assert.equal((await records.get('a'))?.value.n, 1);
+      assert.equal((await records.get('c'))?.value.n, 4);
+      const store = recordStores.get(target?.store.name);
+      if (!store.capabilities.hasTransactions) {
+        return;
+      }
+      const failure = new DeveloperError('suite.work-failed', 'the work failed');
+      const thrown = await testTool.rejectionOf(() =>
+        records.transaction(async (view) => {
+          await view.insertMany([{ key: 'd', value: { state: 'new', n: 5 } }]);
+          throw failure;
+        }),
+      );
+      assert.equal(thrown, failure);
+      assert.equal(await records.get('d'), undefined);
+    });
+
     test('[entity-t807] a collection joins only a transaction of its own store', async () => {
       const records = await define('tx_foreign');
       const made: StoreTransaction = {

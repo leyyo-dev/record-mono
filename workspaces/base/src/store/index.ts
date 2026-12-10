@@ -59,6 +59,7 @@ export {
 } from './query.ts';
 export { RecordStoreSetup, type RecordStoreFactory } from './setup.ts';
 export { StoreCapabilityModeItems, type StoreCapabilityMode } from './store-capability-mode.ts';
+export { StoreDurabilityItems, type StoreDurability } from './store-durability.ts';
 export {
   RECORD_DEFAULT_NAME,
   RecordStore,

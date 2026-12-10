@@ -2,11 +2,15 @@ import { BaseError, DeveloperError } from '@leyyo/core';
 import type { StoreCollection, StoreRecord, StoreValue } from './collection.ts';
 import type { RecordConnectionScope } from './record-connection-scope.ts';
 import type { StoreCapabilityMode } from './store-capability-mode.ts';
+import type { StoreDurability } from './store-durability.ts';
 import { StoreFailedError } from './errors/store-failed.error.ts';
 import { StoreUnavailableError } from './errors/store-unavailable.error.ts';
 
 /** The connection scope of a store that does not say (a getter, so adapters can override it). */
 const DEFAULT_SCOPE: RecordConnectionScope = 'process';
+
+/** The durability of a store that does not say (a getter, so adapters can override it). */
+const DEFAULT_DURABILITY: StoreDurability = 'durable';
 
 /** The name of a record store created without one, the same as every leyyo connection's. */
 export const RECORD_DEFAULT_NAME = 'main';
@@ -148,6 +152,36 @@ export abstract class RecordStore<N = unknown> {
   async now(): Promise<number> {
     this.need('clock');
     return this._guarded('now', () => this.readClock());
+  }
+
+  /**
+   * Whether the store keeps its records across a restart of its database: `durable` unless the
+   * adapter says otherwise (a cache backend is `ephemeral`). The memory store of `/testing` stands
+   * in for a durable store in tests, so it is `durable` too.
+   */
+  get durability(): StoreDurability {
+    return DEFAULT_DURABILITY;
+  }
+
+  /**
+   * Checks that the store keeps records as long as they must be kept.
+   * @throws {DeveloperError} `leyyo.record.store.ephemeral` when `durable` is needed and the store
+   * is `ephemeral`.
+   */
+  needDurability(durability: StoreDurability, collection: string): void {
+    if (durability === 'durable' && this.durability === 'ephemeral') {
+      throw new DeveloperError(
+        'leyyo.record.store.ephemeral',
+        `The record store ${this.name} (${this.tech}) may lose its records, and ${collection} must keep them`,
+        {
+          store: this.name,
+          tech: this.tech,
+          collection,
+          hint: 'An ephemeral store (a cache without disk) loses everything on a restart; records that must survive cannot live there.',
+          fix: 'Keep these records in a durable store (a SQL or document store) by the store option of the feature.',
+        },
+      );
+    }
   }
 
   /**
