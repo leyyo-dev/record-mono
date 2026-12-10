@@ -218,25 +218,50 @@ export abstract class RecordStore<N = unknown> {
     }
     // The errors of the transaction's own calls; any other error of the work is the work's own and
     // comes out as it was thrown (a `TypeError` too, never a `StoreFailedError`).
-    const fromStore = new Set<unknown>();
     let own: { readonly error: unknown } | undefined;
-    const watch = async <R>(call: () => Promise<R>): Promise<R> => {
-      try {
-        return await call();
-      } catch (e) {
-        fromStore.add(e);
-        throw e;
-      }
-    };
     return this._guarded(
       'transaction',
       () =>
         this.runTransaction(async (tx) => {
+          const fromStore = new Set<unknown>();
+          let active = true;
+          const watch = async <R>(
+            collection: StoreCollection,
+            call: () => Promise<R>,
+          ): Promise<R> => {
+            if (!active) {
+              throw new DeveloperError(
+                'leyyo.record.store.closed-transaction',
+                `The transaction of record store ${this.name} is closed`,
+                {
+                  store: this.name,
+                  hint: 'Await each transaction operation inside the transaction callback.',
+                },
+              );
+            }
+            if (collection.store !== this) {
+              throw new DeveloperError(
+                'leyyo.record.store.foreign-collection',
+                `The transaction of record store ${this.name} received a collection of another store`,
+                {
+                  store: this.name,
+                  collection: collection.name,
+                  collectionStore: collection.store.name,
+                },
+              );
+            }
+            try {
+              return await call();
+            } catch (e) {
+              fromStore.add(e);
+              throw e;
+            }
+          };
           const watched: StoreTransaction = {
-            get: (c, key) => watch(() => tx.get(c, key)),
-            insert: (c, key, value) => watch(() => tx.insert(c, key, value)),
-            replace: (c, record, value) => watch(() => tx.replace(c, record, value)),
-            remove: (c, record) => watch(() => tx.remove(c, record)),
+            get: (c, key) => watch(c, () => tx.get(c, key)),
+            insert: (c, key, value) => watch(c, () => tx.insert(c, key, value)),
+            replace: (c, record, value) => watch(c, () => tx.replace(c, record, value)),
+            remove: (c, record) => watch(c, () => tx.remove(c, record)),
           };
           TRANSACTION_STORES.set(watched, this);
           try {
@@ -246,6 +271,8 @@ export abstract class RecordStore<N = unknown> {
               own = { error: e };
             }
             throw e;
+          } finally {
+            active = false;
           }
         }),
       (e) => own !== undefined && own.error === e,

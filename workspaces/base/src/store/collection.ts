@@ -1,4 +1,4 @@
-import { BaseError, DeveloperError } from '@leyyo/core';
+import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import { StoreChangedError } from './errors/store-changed.error.ts';
 import { StoreFailedError } from './errors/store-failed.error.ts';
 import { StoreMissingError } from './errors/store-missing.error.ts';
@@ -14,6 +14,8 @@ import {
   type StoreWhere,
 } from './query.ts';
 import type { RecordStore } from './store.ts';
+
+const log = logger.named('leyyo.record.StoreCollection');
 
 /** The body of a stored record: a JSON object. */
 export type StoreValue = Record<string, unknown>;
@@ -460,9 +462,21 @@ export abstract class StoreCollection<N = unknown> {
    * records were lost and the limit is not reached. Adapters with a native way override it.
    */
   protected async writeClaim(claim: StoreClaim): Promise<StoreRecord[]> {
+    const taken = new Set<string>();
+    try {
+      return await this._claimByCompareAndSet(claim, taken);
+    } catch (e) {
+      await this._releasePartialClaim(claim, taken);
+      throw e;
+    }
+  }
+
+  private async _claimByCompareAndSet(
+    claim: StoreClaim,
+    taken: Set<string>,
+  ): Promise<StoreRecord[]> {
     const where = this.claimWhere(claim);
     const claimed: StoreRecord[] = [];
-    const taken = new Set<string>();
     for (let round = 0; round < CLAIM_ROUNDS && claimed.length < claim.limit; round++) {
       const found = await this.readQuery({
         where,
@@ -489,6 +503,8 @@ export abstract class StoreCollection<N = unknown> {
           );
         } catch (e) {
           if (!(e instanceof StoreChangedError || e instanceof StoreMissingError)) {
+            // Its write may have reached the store before the response was lost.
+            taken.add(record.key);
             throw e;
           }
           lost++;
@@ -499,6 +515,32 @@ export abstract class StoreCollection<N = unknown> {
       }
     }
     return claimed;
+  }
+
+  private async _releasePartialClaim(claim: StoreClaim, taken: ReadonlySet<string>): Promise<void> {
+    const { token, until } = claim.paths;
+    const ownership: StoreCondition[] = [
+      { path: token, op: 'eq', values: [claim.token] },
+      { path: until, op: 'eq', values: [claim.until] },
+    ];
+    await Promise.all(
+      [...taken].map(async (key) => {
+        try {
+          const record = await this.readOne(key);
+          if (record?.cas !== undefined && storeMatcher.matches(record.value, ownership)) {
+            await this.writePatch(key, { unset: [token, until] }, { cas: record.cas });
+          }
+        } catch (e) {
+          if (!(e instanceof StoreChangedError || e instanceof StoreMissingError)) {
+            log.warn('a partial record claim could not be released', BaseError.cast(e), {
+              store: this.store.name,
+              collection: this.name,
+              key,
+            });
+          }
+        }
+      }),
+    );
   }
 
   /**

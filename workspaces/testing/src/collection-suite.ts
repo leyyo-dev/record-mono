@@ -227,6 +227,35 @@ export function recordCollectionSuite(create: RecordCollectionSuiteFactory): voi
       assert.equal(error, 'leyyo.record.foreign-transaction');
     });
 
+    test('[record-t2] a transaction view cannot read or write after commit or rollback', async () => {
+      const records = await define('tx_closed');
+      if (!recordStores.get(target?.store.name).capabilities.hasTransactions) {
+        return;
+      }
+      const committed = await records.transaction((view) => Promise.resolve(view));
+      let rolledBack: typeof committed | undefined;
+      const failure = new Error('rollback');
+      await assert.rejects(
+        records.transaction(async (view) => {
+          rolledBack = view;
+          await view.upsert('rolled-back', { state: 'discarded', n: 1 });
+          throw failure;
+        }),
+        (error: unknown) => error === failure,
+      );
+      assert.ok(rolledBack);
+      for (const view of [committed, rolledBack]) {
+        await assert.rejects(view.get('rolled-back'), {
+          code: 'leyyo.record.store.closed-transaction',
+        });
+        await assert.rejects(view.upsert('late', { state: 'late', n: 1 }), {
+          code: 'leyyo.record.store.closed-transaction',
+        });
+      }
+      assert.equal(await records.get('late'), undefined);
+      assert.equal(await records.get('rolled-back'), undefined);
+    });
+
     test('[entity-t808] an expired record reads as missing in a transaction and gives way to an insert', async () => {
       const records = await define('tx_ttl', { ttl: 'expiresAt' });
       if (!recordStores.get(target?.store.name).capabilities.hasTransactions) {

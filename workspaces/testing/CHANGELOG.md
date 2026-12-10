@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-10)
+
+Record: a partial CAS claim clears only its own leases; memory transactions keep concurrent writes
+
 ## 0.1.1 (2026-12-07)
 
 Add the transaction view of RecordCollection (join, transaction) and the RECORD config prefix

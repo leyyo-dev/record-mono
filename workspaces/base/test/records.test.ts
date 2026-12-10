@@ -60,6 +60,25 @@ describe('on the memory store', () => {
   });
 });
 
+test('[record-t3] a raw transaction cannot write a collection of another record store', async () => {
+  const first = MemoryRecordStore.create('first-tx').attach();
+  const second = MemoryRecordStore.create('second-tx').attach();
+  await Promise.all([first.connect(), second.connect()]);
+  try {
+    const foreign = second.collection('orders');
+    await assert.rejects(
+      first.transaction((tx) => tx.insert(foreign, 'a', { n: 1 })),
+      {
+        code: 'leyyo.record.store.foreign-collection',
+      },
+    );
+    assert.equal(await foreign.get('a'), undefined);
+  } finally {
+    await Promise.all([first.close(), second.close()]);
+    recordStores.$testReset();
+  }
+});
+
 describe('on the memory store with a strict schema', () => {
   // Tables and indexes exist only once made, as on a database, so the start's check runs.
   recordCollectionSuite(async (name) => {

@@ -276,6 +276,9 @@ await jobs.transaction(async (view) => {
   depends only on what it reads. `modify` there runs `change` once.
 - Writes return no revision (the database gives it at the commit); `insertIfAbsent` returns
   `isInserted` and the value. Read the record after the commit for its revision.
+- Await each transaction operation inside its callback. A retained transaction or collection view
+  rejects operations once the callback exits, with `leyyo.record.store.closed-transaction`.
+  Direct transaction methods also reject collections that belong to a different store.
 - A collection joins only a transaction of its own store (`leyyo.record.foreign-transaction`). A
   store without transactions (ClickHouse) refuses `transaction` with
   `leyyo.record.store.no-transactions`; `store.capabilities.hasTransactions` says which have them.

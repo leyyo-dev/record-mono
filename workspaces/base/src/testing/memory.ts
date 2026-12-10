@@ -103,8 +103,8 @@ export class MemoryStoreSetup extends RecordStoreSetup<MemoryRecordStore, Memory
 /**
  * A record store in the process's memory, for tests of code that uses a record store:
  * `MemoryRecordStore.create().attach()`. Queries follow the semantics of `StoreCondition`,
- * like the Couchbase driver; when the work of a transaction fails, its own writes are undone and
- * writes made meanwhile by others stay.
+ * like the Couchbase driver. Transactions stage writes privately and validate changed keys and
+ * unique indexes before publishing.
  */
 export class MemoryRecordStore extends RecordStore<Data> {
   private readonly _data: Data = new Map();
@@ -291,48 +291,36 @@ export class MemoryRecordStore extends RecordStore<Data> {
   }
 
   protected async runTransaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
-    // What each key held before the transaction first wrote it; restored in reverse on failure.
-    const undo: [Map<string, Stored>, string, Stored | undefined][] = [];
-    const touched = new Set<string>();
-    const remember = (collection: StoreCollection, key: string): void => {
-      const id = `${collection.name}\u0000${key}`;
-      if (!touched.has(id)) {
-        touched.add(id);
-        const docs = this.docs(collection.name);
-        undo.push([docs, key, docs.get(key)]);
+    const pending = new Map<string, MemoryTransactionCollection>();
+    const staged = (collection: StoreCollection): MemoryTransactionCollection => {
+      let found = pending.get(collection.name);
+      if (found === undefined) {
+        found = new MemoryTransactionCollection(this, collection.name);
+        pending.set(collection.name, found);
       }
+      return found;
     };
-    const tx: StoreTransaction = {
-      get: (collection, key) => collection.get(key),
+    const result = await work({
+      get: (collection, key) => staged(collection).get(key),
       insert: async (collection, key, value) => {
-        remember(collection, key);
-        await collection.insert(key, value);
+        await staged(collection).insert(key, value);
       },
       replace: async (collection, record, value) => {
-        remember(collection, record.key);
-        await collection.replace(
+        await staged(collection).replace(
           record.key,
           value,
           record.cas === undefined ? {} : { cas: record.cas },
         );
       },
-      remove: async (collection, record) => {
-        remember(collection, record.key);
-        await collection.remove(record.key, record.cas === undefined ? {} : { cas: record.cas });
-      },
-    };
-    try {
-      return await work(tx);
-    } catch (e) {
-      for (const [docs, key, before] of undo.reverse()) {
-        if (before === undefined) {
-          docs.delete(key);
-        } else {
-          docs.set(key, before);
-        }
-      }
-      throw e;
+      remove: (collection, record) =>
+        staged(collection).remove(record.key, record.cas === undefined ? {} : { cas: record.cas }),
+    });
+    // Validate every collection before publishing any of them, in the same synchronous turn.
+    const writes = [...pending.values()].map((collection) => collection.prepareCommit());
+    for (const publish of writes) {
+      publish();
     }
+    return result;
   }
 }
 
@@ -482,9 +470,77 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
   }
 
   private _write(key: string, value: StoreValue): string {
-    this._store.checkUnique(this.name, key, value);
+    this._store.checkUnique(this.name, key, value, this.native);
     const cas = this._store.nextCas();
     this.native.set(key, { value: copy(value), cas });
     return cas;
+  }
+}
+
+/** A private copy of one collection, merged with committed data after validating its changes. */
+class MemoryTransactionCollection extends MemoryStoreCollection {
+  private readonly _original: ReadonlyMap<string, Stored>;
+  private readonly _pending: Map<string, Stored>;
+  private readonly _committed: Map<string, Stored>;
+
+  constructor(
+    private readonly _owner: MemoryRecordStore,
+    name: string,
+  ) {
+    super(_owner, name);
+    this._committed = _owner.docs(name);
+    this._original = new Map(this._committed);
+    this._pending = new Map(this._original);
+  }
+
+  override get native(): Map<string, Stored> {
+    return this._pending;
+  }
+
+  prepareCommit(): () => void {
+    const changes = new Map<string, Stored | undefined>();
+    for (const [key, record] of this._pending) {
+      if (this._original.get(key) !== record) {
+        changes.set(key, record);
+      }
+    }
+    for (const key of this._original.keys()) {
+      if (!this._pending.has(key)) {
+        changes.set(key, undefined);
+      }
+    }
+    if (changes.size === 0) {
+      return () => undefined;
+    }
+    for (const key of changes.keys()) {
+      if (this._committed.get(key) !== this._original.get(key)) {
+        throw new StoreChangedError({ key, collection: this.name });
+      }
+    }
+    if (this._owner.uniques(this.name).size > 0) {
+      const merged = new Map(this._committed);
+      this._apply(merged, changes);
+      for (const [key, record] of changes) {
+        if (record !== undefined) {
+          this._owner.checkUnique(this.name, key, record.value, merged);
+        }
+      }
+    }
+    return () => {
+      this._apply(this._committed, changes);
+    };
+  }
+
+  private _apply(
+    records: Map<string, Stored>,
+    changes: ReadonlyMap<string, Stored | undefined>,
+  ): void {
+    for (const [key, record] of changes) {
+      if (record === undefined) {
+        records.delete(key);
+      } else {
+        records.set(key, record);
+      }
+    }
   }
 }
