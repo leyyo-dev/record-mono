@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-11)
+
+record: the missing-collection fix names SCHEMA_ON_START, not an option every store lacks
+
 ## 0.1.4 (2026-12-10)
 
 Record: store durability, insertMany on collections and transaction views

@@ -399,7 +399,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
         hasCollection: state.hasCollection,
         indexes,
         hint: 'System tables and their indexes are made by the schema command, never on connect; without them the first write fails on the database.',
-        fix: `Run leyyo run core.schema (its step ${recordSchema.stepName(this.options.namespace, store.name)}) against this database before starting the service, or set SCHEMA_ON_START=true, or open the feature's store with shouldCreateCollections: true (development and tests).`,
+        fix: `Run leyyo run core.schema (its step ${recordSchema.stepName(this.options.namespace, store.name)}) against this database before starting the service, or set SCHEMA_ON_START=true (a store with the option shouldCreateCollections, in development and tests, makes them too).`,
       },
     );
   }
