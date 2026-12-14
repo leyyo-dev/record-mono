@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/record-couchbase",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Record stores of @leyyo/record on Couchbase, over @leyyo/document-couchbase",
   "keywords": [
     "leyyo",
     "record",
     "couchbase",
     "experimental",
+    "node-only",
     "typescript",
     "x-be-component",
     "x-mr-child"

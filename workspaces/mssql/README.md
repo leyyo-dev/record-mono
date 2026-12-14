@@ -27,6 +27,7 @@
 🟩 mssql
 🟩 sqlserver
 🟩 experimental
+🟩 node-only
 
 🟦 typescript
 
@@ -34,6 +35,8 @@
 🟥 x-mr-child
 
 Stability: experimental, no stability promise yet.
+
+Runtime: Node.js only (@leyyo/sql-mssql).
 
 # @leyyo/record-mssql
 
