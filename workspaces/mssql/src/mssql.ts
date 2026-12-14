@@ -14,7 +14,10 @@ import { SqlMssql } from '@leyyo/sql-mssql';
 
 // The `type` of an OPENJSON row.
 const TYPE = { null: 0, string: 1, number: 2, boolean: 3, array: 4, object: 5 } as const;
-// The collation that compares strings by code point.
+/**
+ * The collation that compares strings by code point.
+ * @see Unicode
+ */
 const BINARY = 'Latin1_General_100_BIN2_UTF8';
 // Splits the sort keys of one path, so each gets the direction.
 const ORDER_SEPARATOR = '\u0000';

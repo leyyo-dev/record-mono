@@ -24,6 +24,7 @@ type PgClient = PgPool['connect'] extends { (): Promise<infer C>; (callback: nev
 /**
  * Conditions over a `jsonb` column. Paths are `#>` paths, which never step into arrays; strings
  * compare by code point (`COLLATE "C"`).
+ * @see Unicode
  */
 class PostgresBuilder extends SqlBuilder {
   path(path: string): string {

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-sql",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Record stores on the SQL databases of @leyyo/sql: a (key, value, cas) table per collection, the shared part of the PostgreSQL, MySQL, MSSQL and Oracle adapters",
   "keywords": [
     "leyyo",

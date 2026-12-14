@@ -25,6 +25,7 @@ const INDEX_CHARS = 255;
 /**
  * Conditions over a `JSON` column. Paths are `JSON_EXTRACT` paths, which never step into arrays;
  * strings compare by code point (`utf8mb4_bin`).
+ * @see Unicode
  */
 class MysqlBuilder extends SqlBuilder {
   path(path: string): string {

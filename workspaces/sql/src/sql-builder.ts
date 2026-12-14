@@ -39,6 +39,7 @@ const HAVING: Readonly<Record<string, string>> = {
  * matches, strings compare by code point. Values become parameters of the dialect, or literals for
  * index definitions, which take none. Each database writes the JSON expressions; the joining is
  * shared.
+ * @see Unicode
  */
 export abstract class SqlBuilder {
   /** The parameters collected so far, in order. */
