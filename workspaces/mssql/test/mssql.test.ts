@@ -1,5 +1,6 @@
-import { describe } from 'vitest';
-import { testTool } from '@leyyo/core/testing';
+import { describe, test } from 'vitest';
+import { testMatch, testTool } from '@leyyo/core/testing';
+import { recordStores } from '@leyyo/record';
 import {
   recordStoreSuite,
   recordStoreUniqueSuite,
@@ -55,6 +56,33 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(!isSet)('mssql', () => {
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);
+});
+
+describe.skipIf(!isSet)('the schema of the store', () => {
+  test('[record-t12] a collection creates the schema of .schema(...) when it is missing', async () => {
+    const name = `fleet_${String(Date.now())}`;
+    const database = SqlMssql.create('fleet-db')
+      .configure(server())
+      .native({ options: { trustServerCertificate: true } })
+      .attach();
+    await database.connect();
+    try {
+      const store = MssqlRecordStore.create('fleet').database(database).schema(name).attach();
+      await store.connect();
+      const collection = store.collection('bikes');
+      await collection.ensureCollection();
+      await collection.insert('b1', { model: 'city' });
+      testMatch.like(await collection.get('b1'), { key: 'b1', value: { model: 'city' } });
+    } finally {
+      await database.execute(
+        `IF OBJECT_ID(N'[${name}].[bikes]', N'U') IS NOT NULL DROP TABLE [${name}].[bikes]`,
+      );
+      await database.execute(`IF SCHEMA_ID(N'${name}') IS NOT NULL DROP SCHEMA [${name}]`);
+      await database.close();
+      recordStores.$testReset();
+      sqls.$testReset();
+    }
+  });
 });
 
 sqlSetupSuite({

@@ -49,6 +49,9 @@ SqlPostgres.create('main').configure({ host, database, user, password }).attach(
 PostgresRecordStore.create().database('main').schema('sales').attach(); // the record store `main`
 ```
 
+- `.schema(...)` names a schema of the database for the tables. A collection creates it with its
+  table when it is missing (`ensureCollection`, `CREATE SCHEMA IF NOT EXISTS`), so the user needs
+  the right to create a schema, or the schema must exist.
 - Conditions use `#>` paths, `jsonb_typeof` guards and `COLLATE "C"` for strings; unique indexes are
   partial expression indexes.
 - Its tests run the shared tests of `@leyyo/record-testing` when `SQL_POSTGRES_HOST` is set,

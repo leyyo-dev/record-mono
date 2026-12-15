@@ -430,7 +430,9 @@ export class SqlStoreCollection extends StoreCollection<string> {
 
   /** Creates the table unless it exists; run by a command, never on connect. */
   async ensureTable(): Promise<void> {
-    for (const statement of this._dialect.createTable(this.table, this.name)) {
+    const schema = this._store.schema;
+    const ofSchema = schema === undefined ? [] : (this._dialect.createSchema?.(schema) ?? []);
+    for (const statement of [...ofSchema, ...this._dialect.createTable(this.table, this.name)]) {
       await this._run(undefined, statement);
     }
   }

@@ -55,6 +55,27 @@ describe.skipIf(!isSet)('postgres', () => {
   recordStoreUniqueSuite(2, 5, create);
 });
 
+describe.skipIf(!isSet)('the schema of the store', () => {
+  test('[record-t11] a collection creates the schema of .schema(...) when it is missing', async () => {
+    const name = `fleet_${String(Date.now())}`;
+    const database = SqlPostgres.create('fleet-db').configure(server()).attach();
+    await database.connect();
+    try {
+      const store = PostgresRecordStore.create('fleet').database(database).schema(name).attach();
+      await store.connect();
+      const collection = store.collection('bikes');
+      await collection.ensureCollection();
+      await collection.insert('b1', { model: 'city' });
+      testMatch.like(await collection.get('b1'), { key: 'b1', value: { model: 'city' } });
+    } finally {
+      await database.execute(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
+      await database.close();
+      recordStores.$testReset();
+      sqls.$testReset();
+    }
+  });
+});
+
 sqlSetupSuite({
   role: 'postgres',
   create: (name) => PostgresRecordStore.create(name),

@@ -331,6 +331,14 @@ class MssqlDialect extends SqlDialect {
       .join(', ');
   }
 
+  /**
+   * The schema of `.schema(...)`, made with the first table that needs it: `CREATE SCHEMA` must be
+   * the only statement of its batch, so it runs through `EXEC` (entity-634).
+   */
+  override createSchema(schema: string): readonly string[] {
+    return [`IF SCHEMA_ID(N'${schema}') IS NULL EXEC(N'CREATE SCHEMA ${this.quote(schema)}')`];
+  }
+
   createTable(table: string, name: string): readonly string[] {
     return [
       `IF OBJECT_ID(N'${table}', N'U') IS NULL CREATE TABLE ${table} (` +

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-16)
+
+Create the schema of .schema(...) with the first table on PostgreSQL and SQL Server (entity-634)
+
 ## 0.1.1 (2026-12-14)
 
 Name the external standards the code follows with @see tags (common-155)

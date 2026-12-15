@@ -62,6 +62,7 @@ MssqlRecordStore.create().database('main').attach(); // the record store `main`
   computed column counts every NULL, and a filtered index cannot name one. `@leyyo/record` keeps
   uniqueness with its key records instead. Other indexes are computed columns (`JSON_VALUE`) with
   an index on them.
-- `.schema(...)` names a schema of the database for the tables.
+- `.schema(...)` names a schema of the database for the tables. A collection creates it with its table when it is missing
+  (`ensureCollection`), so the user needs the right to create a schema, or the schema must exist.
 - Its tests run the shared tests of `@leyyo/record-testing` when `SQL_MSSQL_HOST` is set,
   with the other `SQL_MSSQL_*` keys of `@leyyo/sql-mssql`'s config.

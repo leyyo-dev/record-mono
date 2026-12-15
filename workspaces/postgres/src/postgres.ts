@@ -252,6 +252,11 @@ class PostgresDialect extends SqlDialect {
     return direction === 'asc' ? `${expression} ASC NULLS FIRST` : `${expression} DESC NULLS LAST`;
   }
 
+  /** The schema of `.schema(...)`, made with the first table that needs it (entity-634). */
+  override createSchema(schema: string): readonly string[] {
+    return [`CREATE SCHEMA IF NOT EXISTS ${this.quote(schema)}`];
+  }
+
   createTable(table: string, name: string): readonly string[] {
     return [
       `CREATE TABLE IF NOT EXISTS ${table} (key text NOT NULL, value jsonb NOT NULL, ` +
