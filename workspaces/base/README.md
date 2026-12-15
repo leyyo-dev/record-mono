@@ -49,7 +49,9 @@ const store = recordStores.get('main');
   `hasTransactions`); `store.recordCapabilities` how it gives `claimDue`, `expire` and the clock
   (`native`, `fallback` or `none`).
 - Tests use `MemoryRecordStore` of `@leyyo/record/testing`; every store runs the shared suites of
-  `@leyyo/record-testing`.
+  `@leyyo/record-testing`. A memory store is open from its creation, so a test needs no
+  `.connect()` (`MemoryRecordStore.create().attach()`); after `close()` its calls fail with
+  `StoreUnavailableError`, for a test of a store that is down (record-t10).
 
 ## Connection scope
 

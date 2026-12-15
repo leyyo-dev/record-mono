@@ -115,7 +115,12 @@ export class MemoryRecordStore extends RecordStore<Data> {
   private readonly _hasStrictSchema: boolean;
   /** The collections made by `ensureCollection`, with the indexes made by `ensureIndex`. */
   private readonly _made = new Map<string, Set<string>>();
-  private _isConnected = false;
+  /**
+   * Open from its creation, as there is nothing to open: a test that forgets `.connect()` works
+   * instead of failing with `StoreUnavailableError` (entity-759). `close()` still closes it, so a
+   * test of a store that is down closes it first.
+   */
+  private _isConnected = true;
   private _cas = 0;
 
   /** The setup of a memory record store. */

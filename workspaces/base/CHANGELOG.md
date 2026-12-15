@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-15)
+
+MemoryRecordStore is open without connect() (entity-759)
+
 ## 0.1.5 (2026-12-11)
 
 record: the missing-collection fix names SCHEMA_ON_START, not an option every store lacks

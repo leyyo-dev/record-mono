@@ -7,6 +7,7 @@ import {
   StoreChangedError,
   StoreExistsError,
   StoreFailedError,
+  StoreUnavailableError,
   type StoreValue,
   type StoreWriteOptions,
 } from '@leyyo/record';
@@ -162,3 +163,14 @@ test.each([false, true])(
     }
   },
 );
+
+test('[record-t10] a memory store is open without connect(); close() still closes it', async () => {
+  recordStores.$testReset();
+  const store = MemoryRecordStore.create('never-connected').attach();
+  const records = store.collection('records');
+  await records.ensureCollection();
+  await records.insert('a', { n: 1 });
+  assert.deepEqual((await records.get('a'))?.value, { n: 1 });
+  await store.close();
+  await assert.rejects(records.get('a'), (e: unknown) => e instanceof StoreUnavailableError);
+});
