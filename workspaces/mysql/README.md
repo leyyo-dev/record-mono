@@ -55,3 +55,7 @@ MysqlRecordStore.create().database('main').attach(); // the record store `main`
 - `.schema(...)` names another database of the server for the tables.
 - Its tests run the shared tests of `@leyyo/record-testing` when `SQL_MYSQL_HOST` is set, with
   the other `SQL_MYSQL_*` keys of `@leyyo/sql-mysql`'s config (a user that may create databases).
+
+A match of a regular expression that passes the limits of MySQL (`regexp_time_limit`,
+`regexp_stack_limit`; a very long text) is `StoreRegexLimitError`, a client error the repository
+answers as `InvalidFilterError`, not a 500.

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { config, ConflictError, DeveloperError, schemaSteps } from '@leyyo/core';
+import { retryTool } from '@leyyo/util-retry';
 import {
   RECORD_DEFAULT_NAME,
   recordStores,
@@ -221,6 +222,18 @@ const INSERT_TRIES = 3;
 const RACE_TRIES = 3;
 /** How often `modify` reads and writes again after another writer won the race. */
 const MODIFY_TRIES = 10;
+
+/**
+ * The waits between the tries of `modify`: 5 ms doubled up to 200 ms, fully jittered, so writers
+ * that lost a race together do not run into each other again at once (seen on MySQL with five
+ * writers on one key, entity-t802, 2026-12-16).
+ */
+const MODIFY_RETRY = {
+  times: MODIFY_TRIES - 1,
+  delayMs: 5,
+  maxDelayMs: 200,
+  jitter: 'full',
+} as const;
 
 /**
  * A collection of system records (jobs, deliveries, leases, idempotency keys) on a record store,
@@ -539,6 +552,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
         if (!(e instanceof RecordConflictError) || attempt >= MODIFY_TRIES) {
           throw e;
         }
+        await retryTool.wait(retryTool.delayOf(MODIFY_RETRY, attempt));
       }
     }
   }

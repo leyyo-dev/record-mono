@@ -236,7 +236,8 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
 - **Read, change, write.** `modify(key, (v) => ({ count: (v?.count ?? 0) + 1 }))` is a counter,
   a set, any step that changes a record from its last value: it writes under the revision it
   read, and when another writer got there first it reads again and calls `change` again, up to
-  10 times in all, then throws the `RecordConflictError`; so `change` is a pure function of the
+  10 times in all, waiting a random 5 to 200 ms (doubling) in between so writers that lost
+  together spread out, then throws the `RecordConflictError`; so `change` is a pure function of the
   value it gets. `upsert` is `modify` with a value that does not depend on the last one. Both run
   on every store, by compare-and-set; writers at once lose no change (entity-t801, entity-t802).
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 (2026-12-16)
+
+MySQL's regexp limits are StoreRegexLimitError (entity-730); modify waits with jitter between tries
+
 ## 0.1.6 (2026-12-15)
 
 MemoryRecordStore is open without connect() (entity-759)

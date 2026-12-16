@@ -1,3 +1,4 @@
+import type { BaseError } from '@leyyo/core';
 import type { StoreIndex } from '@leyyo/record';
 import type { SqlBuilder } from './sql-builder.ts';
 
@@ -134,4 +135,14 @@ export abstract class SqlDialect {
 
   /** Whether a broken constraint is the primary key (the record's key), not a unique index. */
   abstract isPrimaryKey(constraint: string): boolean;
+
+  /**
+   * Whether an error of the database is its limit on a regular expression (MySQL's time and stack
+   * limits of a match against a very long text): a client error, `StoreRegexLimitError`, which the
+   * repository answers as `InvalidFilterError`. None by default.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; dialects override it
+  isRegexLimit(_error: BaseError): boolean {
+    return false;
+  }
 }

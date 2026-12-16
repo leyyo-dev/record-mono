@@ -7,6 +7,7 @@ import {
   StoreCollection,
   StoreExistsError,
   StoreMissingError,
+  StoreRegexLimitError,
   StoreUnavailableError,
   type PooledConnectionClass,
   type PooledConnectionRef,
@@ -288,6 +289,9 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
     }
     if (error instanceof SqlUnavailableError || error instanceof SqlAuthenticationError) {
       return StoreUnavailableError.from(error, own);
+    }
+    if (this.dialect.isRegexLimit(error)) {
+      return StoreRegexLimitError.from(error, own);
     }
     return error;
   }

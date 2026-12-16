@@ -1,12 +1,15 @@
-import { describe } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testResets } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   recordStoreSuite,
   recordStoreUniqueSuite,
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
+import { StoreRegexLimitError } from '@leyyo/record';
 import { MysqlRecordStore } from '@leyyo/record-mysql';
-import { sqls, type SqlServerOptions } from '@leyyo/sql';
+import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
@@ -56,4 +59,41 @@ sqlSetupSuite({
   resetDatabases: () => {
     sqls.$testReset();
   },
+});
+
+describe('the limit of a regular expression (entity-730)', () => {
+  afterEach(async () => {
+    await testResets.$testRun();
+  });
+
+  test("[record-t13] MySQL's regexp time and stack limits are StoreRegexLimitError, other errors stay", () => {
+    const database = SqlMysql.create('regex-db')
+      .configure({ host: '127.0.0.1', database: 'regex', user: 'u' })
+      .attach();
+    const store = MysqlRecordStore.create('regex').database(database).attach();
+    for (const native of [{ code: 'ER_REGEXP_TIME_OUT', errno: 3699 }, { errno: 3698 }]) {
+      const error = SqlDatabaseError.from(Object.assign(new Error('regexp'), native), {
+        database: 'regex-db',
+      });
+      assert.ok(store.mapError(error, { op: 'list' }) instanceof StoreRegexLimitError);
+    }
+    const other = SqlDatabaseError.from(Object.assign(new Error('other'), { errno: 1064 }), {});
+    assert.equal(store.mapError(other, { op: 'list' }), other);
+  });
+
+  test.skipIf(!isSet)(
+    '[record-t14] a match past regexp_time_limit on a real server is StoreRegexLimitError',
+    async () => {
+      const database = SqlMysql.create('regex-real-db').configure(server()).attach();
+      await database.connect();
+      const store = MysqlRecordStore.create('regex-real').database(database).attach();
+      const e = await database
+        .execute(`SELECT REPEAT('a', 200000) REGEXP '^a*a?a?a?a?b$' AS m`)
+        .then(
+          () => undefined,
+          (failure: unknown) => failure,
+        );
+      assert.ok(store.mapError(e, { op: 'list' }) instanceof StoreRegexLimitError, String(e));
+    },
+  );
 });

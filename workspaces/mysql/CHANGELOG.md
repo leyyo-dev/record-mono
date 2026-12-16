@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-16)
+
+MySQL's regexp limits are StoreRegexLimitError (entity-730); modify waits with jitter between tries
+
 ## 0.1.1 (2026-12-14)
 
 Name the external standards the code follows with @see tags (common-155)

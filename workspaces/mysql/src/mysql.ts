@@ -1,3 +1,4 @@
+import type { BaseError } from '@leyyo/core';
 import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar } from '@leyyo/record';
 import {
   SqlBuilder,
@@ -305,6 +306,22 @@ class MysqlDialect extends SqlDialect {
 
   isPrimaryKey(constraint: string): boolean {
     return constraint === 'PRIMARY';
+  }
+
+  /**
+   * `ER_REGEXP_TIME_OUT` (3699, past `regexp_time_limit`) and `ER_REGEXP_STACK_OVERFLOW` (3698,
+   * past `regexp_stack_limit`) of the library's error, the cause of the SQL error (entity-730).
+   */
+  override isRegexLimit(error: BaseError): boolean {
+    return error.$causes.some((cause) => {
+      const { code, errno } = cause as { code?: unknown; errno?: unknown };
+      return (
+        code === 'ER_REGEXP_TIME_OUT' ||
+        code === 'ER_REGEXP_STACK_OVERFLOW' ||
+        errno === 3699 ||
+        errno === 3698
+      );
+    });
   }
 }
 

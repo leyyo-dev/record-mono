@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-12-16)
+
+MySQL's regexp limits are StoreRegexLimitError (entity-730); modify waits with jitter between tries
+
 ## 0.1.2 (2026-12-16)
 
 Create the schema of .schema(...) with the first table on PostgreSQL and SQL Server (entity-634)
