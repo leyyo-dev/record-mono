@@ -68,7 +68,7 @@ that connection (`@leyyo/sql`, `@leyyo/document`), `process` when it does not sa
 - An adapter says which scopes it runs on with the protected getter `connectionScopes`; every
   adapter today runs `process` only. A store whose connection has a scope its adapter does not run
   stops the start at `connect` with the developer error `leyyo.record.store.unsupported-scope`
-  (params `store`, `tech`, `adapter`, `scope`, `scopes`), so a client per request is never kept
+  (params `connection`, `driver`, `adapter`, `scope`, `scopes`), so a client per request is never kept
   for the process (entity-t644). Leave `connectionScope` out of the options of that connection.
 - An adapter author adds `request` only when the adapter never keeps the client beyond a request
   (its statements and transactions included); `connectionScopes` is a getter, since `connect`

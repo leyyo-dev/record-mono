@@ -254,7 +254,11 @@ describe('definitions', () => {
     const error = await testTool.rejectionOf(jobs.start());
     assert.ok(error instanceof DeveloperError);
     assert.equal(error.message.includes('may lose its records'), true);
-    testMatch.like(error.params, { store: 'main', collection: 'delayed.jobs' });
+    testMatch.like(error.params, {
+      connection: 'main',
+      driver: 'memory',
+      collection: 'delayed.jobs',
+    });
     const locks = RecordCollection.define({
       namespace: 'lock',
       name: 'leases',

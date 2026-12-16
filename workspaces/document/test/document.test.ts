@@ -113,7 +113,10 @@ describe('regular expressions of callers', () => {
     ).mockRejectedValue(new DocumentRegexLimitError({ collection: 'tags' }));
     await assert.rejects(
       adapter.collection('tags').find({ where: [] }),
-      (e: unknown) => e instanceof StoreRegexLimitError && e.params['store'] === adapter.name,
+      (e: unknown) =>
+        e instanceof StoreRegexLimitError &&
+        e.params['connection'] === adapter.name &&
+        e.params['driver'] === adapter.tech,
     );
   });
 });

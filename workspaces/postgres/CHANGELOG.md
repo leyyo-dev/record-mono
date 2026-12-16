@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 0.1.2 (2026-12-16)
 
 Create the schema of .schema(...) with the first table on PostgreSQL and SQL Server (entity-634)

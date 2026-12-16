@@ -305,7 +305,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
         `The record store of ${this._label} is named in kebab-case: ${store}`,
         {
           collection: this._label,
-          store,
+          connection: store,
           hint: 'Record stores are attached under kebab-case names; the store also names the schema step of the collection (records.{namespace}.{store}).',
           fix: "Give the name the store was attached under, e.g. store: 'main', or leave it out for main.",
         },
@@ -407,8 +407,8 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
       {
         collection: this._label,
         table,
-        store: store.name,
-        tech: store.tech,
+        connection: store.name,
+        driver: store.tech,
         hasCollection: state.hasCollection,
         indexes,
         hint: 'System tables and their indexes are made by the schema command, never on connect; without them the first write fails on the database.',
@@ -623,7 +623,8 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
         `The record collection ${this.table} joins a transaction of another store`,
         {
           collection: this.table,
-          store: collection.store.name,
+          connection: collection.store.name,
+          driver: collection.store.tech,
           ...(owner === undefined ? {} : { transactionStore: owner.name }),
           hint: 'A record collection writes only in a transaction of its own record store, handed out by its transaction(...).',
           fix: `Open the transaction with recordStores.get('${collection.store.name}').transaction(...), or put the collections on one store.`,

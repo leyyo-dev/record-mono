@@ -101,7 +101,8 @@ describe('error mapping', () => {
     );
     assert.ok(taken instanceof StoreExistsError);
     testMatch.like(taken.params, {
-      store: 'mapped',
+      connection: 'mapped',
+      driver: 'postgres',
       index: 'ux_items_email',
     });
     // The primary key names no index.

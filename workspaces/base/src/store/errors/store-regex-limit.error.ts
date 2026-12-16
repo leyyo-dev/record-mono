@@ -7,6 +7,6 @@ import { FQN } from '../../namespace.ts';
  * client error, not a failure of the store; `list` and `report` answer it as `InvalidFilterError`.
  */
 @ErrorDef(FQN, {
-  message: 'Record store {{store}} stopped a regular expression at its limit ({{op}})',
+  message: 'Record store {{connection}} stopped a regular expression at its limit ({{op}})',
 })
 export class StoreRegexLimitError extends UnprocessableContentError {}

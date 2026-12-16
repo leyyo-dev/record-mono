@@ -126,7 +126,8 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
         'leyyo.record.sql.invalid-schema',
         `A schema name is letters, digits and underscores, not starting with a digit: ${this.schema}`,
         {
-          store: this.name,
+          connection: this.name,
+          driver: this.tech,
           schema: this.schema,
           hint: 'The schema goes into every statement as a plain identifier, so it needs no quoting on any database.',
           fix: "Use a snake_case name: PostgresRecordStore.create().database('main').schema('sales').",
@@ -278,7 +279,7 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
     if (!(error instanceof BaseError)) {
       return error;
     }
-    const own = { store: this.name, ...params };
+    const own = { connection: this.name, driver: this.tech, ...params };
     if (error instanceof SqlDuplicateError) {
       const constraint = error.params['constraint'];
       const index =
@@ -307,8 +308,8 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
         'leyyo.record.sql.invalid-clock',
         `The clock of the record store ${this.name} (${this.tech}) is not a number`,
         {
-          store: this.name,
-          tech: this.tech,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The dialect reads the clock of the database in milliseconds since the epoch, in a column t.',
           fix: 'Fix clock() of the dialect so it answers one row with a number t.',
         },
@@ -363,7 +364,12 @@ class SqlStoreTransaction implements StoreTransaction {
       record.cas,
     );
     if (affected === 0) {
-      throw new StoreChangedError({ key: record.key, collection: collection.name });
+      throw new StoreChangedError({
+        connection: collection.store.name,
+        driver: collection.store.tech,
+        key: record.key,
+        collection: collection.name,
+      });
     }
   }
 
@@ -371,7 +377,12 @@ class SqlStoreTransaction implements StoreTransaction {
     this._read(collection, record);
     const affected = await this._of(collection).deleteIn(this._session, record.key, record.cas);
     if (affected === 0) {
-      throw new StoreChangedError({ key: record.key, collection: collection.name });
+      throw new StoreChangedError({
+        connection: collection.store.name,
+        driver: collection.store.tech,
+        key: record.key,
+        collection: collection.name,
+      });
     }
   }
 
@@ -384,7 +395,8 @@ class SqlStoreTransaction implements StoreTransaction {
       `A transaction of a record store took a collection of another kind: ${collection.name}`,
       {
         collection: collection.name,
-        store: collection.store.name,
+        connection: collection.store.name,
+        driver: collection.store.tech,
         hint: 'A transaction reads and writes only the collections of its own store.',
         fix: 'Pass a collection of the store that runs the transaction (store.collection(name)).',
       },
@@ -575,10 +587,20 @@ export class SqlStoreCollection extends StoreCollection<string> {
     return this._inTransaction(key, async (session) => {
       const found = await this.lockedRead(session, key);
       if (found === undefined) {
-        throw new StoreMissingError({ key, collection: this.name });
+        throw new StoreMissingError({
+          connection: this.store.name,
+          driver: this.store.tech,
+          key,
+          collection: this.name,
+        });
       }
       if (options.cas !== undefined && options.cas !== found.cas) {
-        throw new StoreChangedError({ key, collection: this.name });
+        throw new StoreChangedError({
+          connection: this.store.name,
+          driver: this.store.tech,
+          key,
+          collection: this.name,
+        });
       }
       const cas = newCas();
       await this.updateIn(session, key, storePatcher.apply(found.value, patch), undefined, cas);
@@ -833,9 +855,19 @@ export class SqlStoreCollection extends StoreCollection<string> {
       return;
     }
     if (await this.checkExists(key)) {
-      throw new StoreChangedError({ key, collection: this.name });
+      throw new StoreChangedError({
+        connection: this.store.name,
+        driver: this.store.tech,
+        key,
+        collection: this.name,
+      });
     }
-    throw new StoreMissingError({ key, collection: this.name });
+    throw new StoreMissingError({
+      connection: this.store.name,
+      driver: this.store.tech,
+      key,
+      collection: this.name,
+    });
   }
 
   private async _inTransaction<T>(

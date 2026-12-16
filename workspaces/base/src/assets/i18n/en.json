@@ -12,9 +12,9 @@
     "StoreExistsError": "Record {{key}} already exists in {{collection}}",
     "StoreChangedError": "Record {{key}} in {{collection}} changed since it was read",
     "StoreMissingError": "Record {{key}} does not exist in {{collection}}",
-    "StoreUnavailableError": "Record store {{store}} is unavailable ({{op}})",
-    "StoreFailedError": "Record store {{store}} failed ({{op}})",
-    "StoreRegexLimitError": "Record store {{store}} stopped a regular expression at its limit ({{op}})",
+    "StoreUnavailableError": "Record store {{connection}} is unavailable ({{op}})",
+    "StoreFailedError": "Record store {{connection}} failed ({{op}})",
+    "StoreRegexLimitError": "Record store {{connection}} stopped a regular expression at its limit ({{op}})",
     "RecordConflictError": "Record {{key}} in {{collection}} is not at the revision the write was based on"
   }
 }

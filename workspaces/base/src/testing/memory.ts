@@ -243,7 +243,13 @@ export class MemoryRecordStore extends RecordStore<Data> {
           uniqueTuple(d.value, index.fields) === tuple &&
           storeMatcher.matches(d.value, where)
         ) {
-          throw new StoreExistsError({ key, collection, index: index.name });
+          throw new StoreExistsError({
+            connection: this.name,
+            driver: this.tech,
+            key,
+            collection,
+            index: index.name,
+          });
         }
       }
     }
@@ -361,7 +367,12 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
 
   protected writeNew(key: string, value: StoreValue): Promise<string | undefined> {
     if (this.native.has(key)) {
-      throw new StoreExistsError({ key, collection: this.name });
+      throw new StoreExistsError({
+        connection: this.store.name,
+        driver: this.store.tech,
+        key,
+        collection: this.name,
+      });
     }
     return Promise.resolve(this._write(key, value));
   }
@@ -466,10 +477,20 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
   private _existing(key: string, options: StoreWriteOptions): Stored {
     const found = this.native.get(key);
     if (found === undefined) {
-      throw new StoreMissingError({ key, collection: this.name });
+      throw new StoreMissingError({
+        connection: this.store.name,
+        driver: this.store.tech,
+        key,
+        collection: this.name,
+      });
     }
     if (options.cas !== undefined && options.cas !== found.cas) {
-      throw new StoreChangedError({ key, collection: this.name });
+      throw new StoreChangedError({
+        connection: this.store.name,
+        driver: this.store.tech,
+        key,
+        collection: this.name,
+      });
     }
     return found;
   }
@@ -519,7 +540,12 @@ class MemoryTransactionCollection extends MemoryStoreCollection {
     }
     for (const key of changes.keys()) {
       if (this._committed.get(key) !== this._original.get(key)) {
-        throw new StoreChangedError({ key, collection: this.name });
+        throw new StoreChangedError({
+          connection: this.store.name,
+          driver: this.store.tech,
+          key,
+          collection: this.name,
+        });
       }
     }
     if (this._owner.uniques(this.name).size > 0) {

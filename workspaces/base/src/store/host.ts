@@ -37,7 +37,8 @@ export class RecordStoreHost {
           name: c.name,
           open: () => c.connect(),
           probe: () => connections.probe(c),
-          unavailable: () => new StoreUnavailableError({ store: c.name, op: 'down' }),
+          unavailable: () =>
+            new StoreUnavailableError({ connection: c.name, driver: c.tech, op: 'down' }),
         }),
       ),
     );

@@ -105,7 +105,7 @@ export abstract class DocumentRecordStore<
     try {
       return await call();
     } catch (e) {
-      throw documentErrors.map(e, { store: this.name, ...params });
+      throw documentErrors.map(e, { connection: this.name, driver: this.tech, ...params });
     }
   }
 
@@ -209,7 +209,8 @@ class DocumentStoreTransaction implements StoreTransaction {
       `A transaction of a record store took a collection of another kind: ${collection.name}`,
       {
         collection: collection.name,
-        store: collection.store.name,
+        connection: collection.store.name,
+        driver: collection.store.tech,
         hint: 'A transaction reads and writes only the collections of its own store.',
         fix: 'Pass a collection of the store that runs the transaction (store.collection(name)).',
       },

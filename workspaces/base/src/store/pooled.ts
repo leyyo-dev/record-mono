@@ -77,8 +77,8 @@ export abstract class PooledRecordStore<N extends PooledConnection> extends Reco
         'leyyo.record.store.not-connected',
         `The connection of the record store ${this.name} is there once the record store is connected`,
         {
-          store: this.name,
-          tech: this.tech,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The record store finds its connection at connect, which the host runs at bootstrap.',
           fix: 'Read native after bootstrap (in a handler or an @OnBootstrap step that runs after the stores), not in a constructor.',
         },
@@ -177,8 +177,8 @@ export abstract class PooledRecordStore<N extends PooledConnection> extends Reco
       'leyyo.record.store.unsupported-scope',
       `The record store ${this.name} (${adapter}) does not run on a connection with the scope ${scope}`,
       {
-        store: this.name,
-        tech: this.tech,
+        connection: this.name,
+        driver: this.tech,
         adapter,
         scope,
         scopes: [...this.connectionScopes],
@@ -211,8 +211,8 @@ export abstract class PooledRecordStore<N extends PooledConnection> extends Reco
         'leyyo.record.store.wrong-connection',
         `The connection of the record store ${this.name} is not a ${kind}`,
         {
-          store: this.name,
-          tech: this.tech,
+          connection: this.name,
+          driver: this.tech,
           kind,
           hint: `Each record store adapter works on a connection of its own driver; this one (${this.tech}) takes a ${kind}.`,
           fix: `Point the setup at a ${kind} connection, e.g. ${kind}.create('main') with the record store's setup on 'main'.`,

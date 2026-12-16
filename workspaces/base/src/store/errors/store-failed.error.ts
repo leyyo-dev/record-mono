@@ -3,6 +3,6 @@ import { FQN } from '../../namespace.ts';
 
 /** Any other failure of the store or its library. */
 @ErrorDef(FQN, {
-  message: 'Record store {{store}} failed ({{op}})',
+  message: 'Record store {{connection}} failed ({{op}})',
 })
 export class StoreFailedError extends BaseError {}

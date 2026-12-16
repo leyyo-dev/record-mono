@@ -361,8 +361,8 @@ export abstract class StoreCollection<N = unknown> {
         'leyyo.record.store.no-unique-indexes',
         `The record store ${this.store.name} (${this.store.tech}) enforces no unique indexes`,
         {
-          store: this.store.name,
-          tech: this.store.tech,
+          connection: this.store.name,
+          driver: this.store.tech,
           name: index.name,
           hint: 'A unique index here would not be enforced by the store; repositories keep unique values with their own unique keys.',
           fix: 'Drop unique: true from the index (use @Unique() on the entity field), or use a store whose driver enforces unique indexes.',
@@ -634,7 +634,12 @@ export abstract class StoreCollection<N = unknown> {
 
   private async _guarded<T>(op: string, call: () => Promise<T>): Promise<T> {
     if (!this.store.isConnected) {
-      throw new StoreUnavailableError({ store: this.store.name, collection: this.name, op });
+      throw new StoreUnavailableError({
+        connection: this.store.name,
+        driver: this.store.tech,
+        collection: this.name,
+        op,
+      });
     }
     try {
       return await call();
@@ -642,7 +647,12 @@ export abstract class StoreCollection<N = unknown> {
       if (e instanceof BaseError) {
         throw e;
       }
-      throw StoreFailedError.from(e, { store: this.store.name, collection: this.name, op });
+      throw StoreFailedError.from(e, {
+        connection: this.store.name,
+        driver: this.store.tech,
+        collection: this.name,
+        op,
+      });
     }
   }
 }

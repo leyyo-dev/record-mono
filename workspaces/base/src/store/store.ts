@@ -174,8 +174,8 @@ export abstract class RecordStore<N = unknown> {
         'leyyo.record.store.ephemeral',
         `The record store ${this.name} (${this.tech}) may lose its records, and ${collection} must keep them`,
         {
-          store: this.name,
-          tech: this.tech,
+          connection: this.name,
+          driver: this.tech,
           collection,
           hint: 'An ephemeral store (a cache without disk) loses everything on a restart; records that must survive cannot live there.',
           fix: 'Keep these records in a durable store (a SQL or document store) by the store option of the feature.',
@@ -194,8 +194,8 @@ export abstract class RecordStore<N = unknown> {
         'leyyo.record.store.no-capability',
         `The record store ${this.name} (${this.tech}) cannot do ${capability}`,
         {
-          store: this.name,
-          tech: this.tech,
+          connection: this.name,
+          driver: this.tech,
           capability,
           hint: 'The record layer needs this capability of the store, and its adapter has neither a native way nor a fallback for it.',
           fix: 'Keep these records in a store whose adapter gives it (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB or the memory store); the README of @leyyo/record lists them.',
@@ -243,8 +243,8 @@ export abstract class RecordStore<N = unknown> {
         'leyyo.record.store.no-transactions',
         `The record store ${this.name} (${this.tech}) has no transactions`,
         {
-          store: this.name,
-          tech: this.tech,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The adapter of this store runs no transactions, so writes cannot be grouped into one.',
           fix: 'Write without transaction(...), or use a store whose driver has transactions; the README of the driver says which have them.',
         },
@@ -268,7 +268,8 @@ export abstract class RecordStore<N = unknown> {
                 'leyyo.record.store.closed-transaction',
                 `The transaction of record store ${this.name} is closed`,
                 {
-                  store: this.name,
+                  connection: this.name,
+                  driver: this.tech,
                   hint: 'Await each transaction operation inside the transaction callback.',
                 },
               );
@@ -278,7 +279,8 @@ export abstract class RecordStore<N = unknown> {
                 'leyyo.record.store.foreign-collection',
                 `The transaction of record store ${this.name} received a collection of another store`,
                 {
-                  store: this.name,
+                  connection: this.name,
+                  driver: this.tech,
                   collection: collection.name,
                   collectionStore: collection.store.name,
                 },
@@ -326,8 +328,8 @@ export abstract class RecordStore<N = unknown> {
       'leyyo.record.store.no-capability',
       `The record store ${this.name} (${this.tech}) says it has a clock but reads none`,
       {
-        store: this.name,
-        tech: this.tech,
+        connection: this.name,
+        driver: this.tech,
         capability: 'clock',
         hint: 'An adapter that gives recordCapabilities.clock overrides readClock.',
         fix: 'Override readClock in the adapter, or give clock: none.',
@@ -343,7 +345,7 @@ export abstract class RecordStore<N = unknown> {
     isOwn: (e: unknown) => boolean = () => false,
   ): Promise<T> {
     if (!this.isConnected) {
-      throw new StoreUnavailableError({ store: this.name, op });
+      throw new StoreUnavailableError({ connection: this.name, driver: this.tech, op });
     }
     try {
       return await call();
@@ -351,7 +353,7 @@ export abstract class RecordStore<N = unknown> {
       if (e instanceof BaseError || isOwn(e)) {
         throw e;
       }
-      throw StoreFailedError.from(e, { store: this.name, op });
+      throw StoreFailedError.from(e, { connection: this.name, driver: this.tech, op });
     }
   }
 }
