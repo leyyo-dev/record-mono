@@ -45,7 +45,8 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   that is removed at the end. The keys are those of the root drivers' configs (the leyyo `dsr.7.1`
   rule); a SQL server is `SQL_{DRIVER}_HOST` with `_PORT`, `_DATABASE`, `_USER` and `_PASSWORD`.
   The server tests of `workspaces/base` (`test/servers.test.ts`) run the record collections on every
-  server whose keys are set:
+  server whose keys are set (CouchDB's run in `workspaces/couchdb`, which keeps the driver out of
+  the base's dev dependencies):
 
   | Keys                                                                | Store                  | Place of a run                                        |
   | ------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------- |
@@ -58,6 +59,7 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   | `FIRESTORE_EMULATOR_HOST`                                           | the Firestore emulator | a project id                                          |
   | `DOCUMENT_DYNAMODB_ENDPOINT`                                        | DynamoDB Local         | a table prefix                                        |
   | `DOCUMENT_COSMOS_ENDPOINT`, `_KEY`, `_DATABASE`                     | Cosmos DB              | a container in `leyyo_test`                           |
+  | `DOCUMENT_COUCHDB_URL`, `_USERNAME`, `_PASSWORD`                    | CouchDB                | a database `leyyo_test_…`                             |
 
   The local servers are the containers of the leyyo catalog (`test-containers/README.md` of
   leyyo/docker-compose; start one with
@@ -65,7 +67,7 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   whose Env blocks give the variables: `ly-couchbase`, `ly-mongo`, `ly-postgres`, `ly-mysql` (as
   root: it creates databases), `ly-mssql` (SQL Server 2025, limited to 2 GB of memory, or Docker
   kills it), `ly-oracle` (as SYSTEM: it creates a user per run), `ly-firestore-emulator`,
-  `ly-dynamodb` and `ly-cosmos` (it does not check the key). SQL Server runs emulated on Apple
+  `ly-dynamodb`, `ly-cosmos` (it does not check the key) and `ly-couchdb`. SQL Server runs emulated on Apple
   silicon, so the server tests of `workspaces/base` need `--no-file-parallelism` on it.
 
 - The local Couchbase is shared with other projects: only `leyyo_test`, never `infra` or

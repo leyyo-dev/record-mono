@@ -129,7 +129,7 @@ describe('schema steps', () => {
     assert.equal(
       out,
       [
-        'records.planned.main --dry-run: nothing changed',
+        'records.planned.main --dry-run: would run 2 statements',
         '  collection leyyo_planned_jobs, index ix_leyyo_planned_jobs_parked (state, parkedMs), unique index ix_leyyo_planned_jobs_code (code), index ix_leyyo_planned_jobs_open (state) partial, index ix_leyyo_planned_jobs_due (dueAt)',
         '  collection leyyo_planned_refs',
         '',

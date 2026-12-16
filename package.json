@@ -31,6 +31,7 @@
     "workspaces/firestore",
     "workspaces/dynamodb",
     "workspaces/cosmos",
+    "workspaces/couchdb",
     "workspaces/postgres",
     "workspaces/mysql",
     "workspaces/mssql",

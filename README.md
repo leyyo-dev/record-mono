@@ -35,6 +35,7 @@ Workspaces (each versions on its own), in build order:
 | `workspaces/firestore` | `@leyyo/record-firestore` | the record store on Firestore                                    |
 | `workspaces/dynamodb`  | `@leyyo/record-dynamodb`  | the record store on DynamoDB                                     |
 | `workspaces/cosmos`    | `@leyyo/record-cosmos`    | the record store on Azure Cosmos DB                              |
+| `workspaces/couchdb`   | `@leyyo/record-couchdb`   | the record store on Apache CouchDB, without transactions         |
 | `workspaces/postgres`  | `@leyyo/record-postgres`  | the record store on PostgreSQL                                   |
 | `workspaces/mysql`     | `@leyyo/record-mysql`     | the record store on MySQL                                        |
 | `workspaces/mssql`     | `@leyyo/record-mssql`     | the record store on SQL Server 2025 and Azure SQL                |

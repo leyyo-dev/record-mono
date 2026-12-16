@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 (2026-12-17)
+
+CouchDB record store: @leyyo/record-couchdb over @leyyo/document-couchdb, without transactions (record-15)
+
 ## 0.1.9 (2026-12-16)
 
 Postgres: the commit error carries connection and driver (dsr.10.4)
