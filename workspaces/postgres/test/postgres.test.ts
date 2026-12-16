@@ -96,7 +96,7 @@ describe('error mapping', () => {
     const store = PostgresRecordStore.create('mapped').attach();
     const params = { collection: 'items', key: 'a' };
     const taken = store.mapError(
-      new SqlDuplicateError({ database: 'db', op: 'execute', constraint: 'ux_items_email' }),
+      new SqlDuplicateError({ connection: 'db', op: 'execute', constraint: 'ux_items_email' }),
       params,
     );
     assert.ok(taken instanceof StoreExistsError);
@@ -107,7 +107,7 @@ describe('error mapping', () => {
     });
     // The primary key names no index.
     const key = store.mapError(
-      new SqlDuplicateError({ database: 'db', op: 'execute', constraint: 'items_pkey' }),
+      new SqlDuplicateError({ connection: 'db', op: 'execute', constraint: 'items_pkey' }),
       params,
     );
     assert.ok(key instanceof StoreExistsError);

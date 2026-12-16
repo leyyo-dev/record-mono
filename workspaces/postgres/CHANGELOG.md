@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (2026-12-16)
+
+Postgres: the commit error carries connection and driver (dsr.10.4)
+
 ## 0.1.3 (2026-12-16)
 
 Errors about a connection carry connection, driver and op (dsr.10.4)

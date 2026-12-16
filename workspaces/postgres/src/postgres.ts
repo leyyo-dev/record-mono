@@ -354,7 +354,12 @@ export class PostgresRecordStore extends SqlRecordStore<SqlPostgres> {
           const commit = await client.query('COMMIT');
           if (commit.command !== 'COMMIT') {
             // The server rolled back (an error of the transaction was caught and the work went on).
-            throw new SqlDatabaseError({ op: 'commit', command: commit.command });
+            throw new SqlDatabaseError({
+              connection: this.native.name,
+              driver: this.native.tech,
+              op: 'commit',
+              command: commit.command,
+            });
           }
         },
         rollback: async () => {

@@ -136,7 +136,7 @@ describe('definitions', () => {
     const records = RecordCollection.define<{ n: number }>({ namespace: 'locked', name: 'jobs' });
     const collection = records.collection;
     const deadlock = (): SqlDeadlockError =>
-      new SqlDeadlockError({ database: 'main', op: 'insert' });
+      new SqlDeadlockError({ connection: 'main', op: 'insert' });
     const insert = collection.insert.bind(collection);
     const inserts = vi
       .spyOn(collection, 'insert')
