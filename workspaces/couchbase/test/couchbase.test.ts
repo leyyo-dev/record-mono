@@ -1,5 +1,5 @@
-import { describe } from 'vitest';
-import { testTool } from '@leyyo/core/testing';
+import { describe, test } from 'vitest';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
 import { recordStoreSuite, type RecordStoreSuiteFactory } from '@leyyo/record-testing';
 import { CouchbaseRecordStore } from '@leyyo/record-couchbase';
@@ -46,3 +46,29 @@ describe.skipIf(url === undefined)(
   },
   180_000,
 );
+
+describe.skipIf(url === undefined)('the limit of a regular expression (entity-730)', () => {
+  test('[record-t36] the worst accepted expressions run over 200 000 characters: REGEXP_CONTAINS (RE2) has no limit to reach', async () => {
+    const { collection, dispose } = await create(`regex_${String(Date.now())}`);
+    try {
+      await collection.insert('long', { body: 'a'.repeat(200_000) });
+      await collection.insert('match', { body: `${'a'.repeat(200_000)}b` });
+      for (const pattern of [
+        '/^a*a?a?a?a?b$/',
+        `/a{0,15}${'a'.repeat(60)}b/`,
+        '/^[^b]*a{0,7}a?b$/',
+      ]) {
+        const where = [
+          { path: 'body', op: 'matches' as const, values: [pattern], isRegexAllowed: true },
+        ];
+        testMatch.same(
+          (await collection.find({ where, isConsistent: true })).map((r) => r.key),
+          ['match'],
+          pattern,
+        );
+      }
+    } finally {
+      await dispose?.();
+    }
+  }, 180_000);
+});

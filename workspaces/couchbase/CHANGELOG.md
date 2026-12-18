@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-18)
+
+record: SQLite store (entity-551), regex limits on SQL Server, Oracle and Cosmos; Oracle matches over 4000 characters (entity-730)
+
 ## 0.1.1 (2026-12-14)
 
 Mark the Node.js-only packages: the node-only keyword and the runtime line of the README (key.1.8)

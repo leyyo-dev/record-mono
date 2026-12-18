@@ -66,6 +66,9 @@ CosmosRecordStore.create().store('main').attach(); // the record store `main`
   ```
 
 - A transaction holds at most 100 documents and 2 MB; one write of a repository stays far below.
+- Cosmos DB answers a regular expression over a long text (about 100 000 characters on the
+  emulator) with status 400 and error 4003, "the query is too complex": `StoreRegexLimitError`, a
+  client error the repository answers as `InvalidFilterError`, not a 500 (entity-730).
 - Cosmos DB has no unique indexes after a container is made: `@leyyo/record` keeps unique fields
   with its own key records.
 - Its tests run the shared tests of `@leyyo/record-testing` when

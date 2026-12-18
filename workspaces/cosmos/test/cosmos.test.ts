@@ -1,13 +1,14 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
+import { DocumentStoreError } from '@leyyo/document';
 import { DocumentCosmos } from '@leyyo/document-cosmos';
 import {
   recordStoreSuite,
   recordStoreUniqueSuite,
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
-import { recordStores } from '@leyyo/record';
+import { recordStores, StoreRegexLimitError } from '@leyyo/record';
 import { cosmosRecordPartitions, CosmosRecordStore } from '@leyyo/record-cosmos';
 
 // Runs against an account or the emulator when DOCUMENT_COSMOS_ENDPOINT is set, with
@@ -74,4 +75,60 @@ describe('partitions per isolation, without an account', () => {
     assert.equal(of(''), '_');
     assert.equal(cosmosRecordPartitions.partitioner('items', 't2::9'), 't2');
   });
+});
+
+describe('the limit of a regular expression (entity-730)', () => {
+  afterEach(() => {
+    recordStores.$testReset();
+  });
+
+  test('[record-t34] status 400 with error 4003 of Cosmos DB is StoreRegexLimitError, other errors stay', async () => {
+    const adapter = CosmosRecordStore.create('regex').attach();
+    const failure = (code: number, inner: number): DocumentStoreError =>
+      DocumentStoreError.from(
+        Object.assign(new Error(''), { code, body: { errors: [{ code: inner }] } }),
+        {},
+      );
+    const limit = await testTool.rejectionOf(
+      adapter.mapped({ op: 'find' }, () => Promise.reject(failure(400, 4003))),
+    );
+    assert.ok(limit instanceof StoreRegexLimitError);
+    for (const [code, inner] of [
+      [400, 1],
+      [429, 4003],
+    ] as const) {
+      const other = await testTool.rejectionOf(
+        adapter.mapped({ op: 'find' }, () => Promise.reject(failure(code, inner))),
+      );
+      assert.ok(!(other instanceof StoreRegexLimitError));
+    }
+  });
+
+  test.skipIf(endpoint === undefined)(
+    '[record-t35] on the emulator a match over 200 000 characters is StoreRegexLimitError; a shorter one runs',
+    async () => {
+      const { collection, dispose } = await create(`regex_${String(Date.now())}`);
+      try {
+        const where = [
+          {
+            path: 'body',
+            op: 'matches' as const,
+            values: ['/^a*a?a?a?a?b$/'],
+            isRegexAllowed: true,
+          },
+        ];
+        await collection.insert('short', { body: `${'a'.repeat(50_000)}b` });
+        testMatch.same(
+          (await collection.find({ where })).map((r) => r.key),
+          ['short'],
+        );
+        await collection.insert('long', { body: 'a'.repeat(200_000) });
+        const error = await testTool.rejectionOf(collection.find({ where }));
+        assert.ok(error instanceof StoreRegexLimitError, String(error));
+      } finally {
+        await dispose?.();
+      }
+    },
+    120_000,
+  );
 });

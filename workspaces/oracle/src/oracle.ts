@@ -1,3 +1,4 @@
+import type { BaseError } from '@leyyo/core';
 import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar } from '@leyyo/record';
 import {
   SqlBuilder,
@@ -206,10 +207,16 @@ class OracleBuilder extends SqlBuilder {
     return this._like(x, `%${sqlText.likeEscaped(String(value))}%`);
   }
 
-  /** A `/.../` value is a regular expression; a `*` `?` pattern is a LIKE, its wildcards escaped. */
+  /**
+   * A `/.../` value is a regular expression, matched against the whole text as a CLOB (a
+   * `VARCHAR2(4000)` reads a longer text as NULL, which never matched; entity-730); a `*` `?`
+   * pattern is a LIKE, its wildcards escaped.
+   */
   protected matches(x: string, value: StoreScalar | undefined): string {
+    const at = this._at(x);
     return this.isRegex(value)
-      ? `REGEXP_LIKE(${this._text(this._at(x))}, ${this.param(this.pattern(value))}, 'c')`
+      ? `REGEXP_LIKE(JSON_VALUE(${at.root}, '${sqlText.jsonPath(at.segments)}' RETURNING CLOB), ` +
+          `${this.param(this.pattern(value))}, 'c')`
       : this._like(
           x,
           this.like(value, (v: string) => sqlText.likeEscaped(v)),
@@ -424,6 +431,15 @@ class OracleDialect extends SqlDialect {
 
   isPrimaryKey(constraint: string): boolean {
     return constraint.startsWith('PK_');
+  }
+
+  /**
+   * ORA-12733 (an expression over the 512 bytes Oracle takes) of the library's error, the cause of
+   * the SQL error (entity-730). The worst expressions the bounds accept run in a time linear in
+   * the text, so a long text reaches no limit.
+   */
+  override isRegexLimit(error: BaseError): boolean {
+    return error.$causes.some((cause) => (cause as { errorNum?: unknown }).errorNum === 12733);
   }
 }
 

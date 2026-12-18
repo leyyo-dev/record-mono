@@ -1,3 +1,4 @@
+import type { BaseError } from '@leyyo/core';
 import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar } from '@leyyo/record';
 import {
   SqlBuilder,
@@ -383,6 +384,15 @@ class MssqlDialect extends SqlDialect {
 
   isPrimaryKey(constraint: string): boolean {
     return constraint.startsWith('PK_');
+  }
+
+  /**
+   * Error 19311 of the library's error, the cause of the SQL error: a text over the 2 MB that
+   * `REGEXP_LIKE` takes (entity-730). Its engine (RE2) runs in a time linear in the text, so a
+   * caller's expression has no time limit to reach on SQL Server 2025; only a long text has.
+   */
+  override isRegexLimit(error: BaseError): boolean {
+    return error.$causes.some((cause) => (cause as { number?: unknown }).number === 19311);
   }
 }
 

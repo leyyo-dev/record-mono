@@ -46,7 +46,10 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   rule); a SQL server is `SQL_{DRIVER}_HOST` with `_PORT`, `_DATABASE`, `_USER` and `_PASSWORD`.
   The server tests of `workspaces/base` (`test/servers.test.ts`) run the record collections on every
   server whose keys are set (CouchDB's run in `workspaces/couchdb`, which keeps the driver out of
-  the base's dev dependencies):
+  the base's dev dependencies). SQLite needs no server: the tests of `workspaces/sqlite` run the
+  shared suites every time, each on a database in memory of its own (`isSerialized` of the suite's
+  target skips the one test of writes others make during a transaction, which one connection cannot
+  have):
 
   | Keys                                                                | Store                  | Place of a run                                        |
   | ------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------- |

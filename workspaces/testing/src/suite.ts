@@ -14,12 +14,15 @@ import {
 // Creating and removing the place of a run on a real server takes long (a scope, a database).
 const SETUP_MS = 120_000;
 
-/**
- *
- */
+/** The collection of a run, and how to remove its place. */
 export interface RecordStoreSuiteTarget {
   readonly collection: StoreCollection;
   readonly dispose?: () => Promise<void>;
+  /**
+   * Whether a transaction holds every other statement of the process until it ends (SQLite's one
+   * connection): nobody else writes while it runs, so the test of writes made meanwhile is skipped.
+   */
+  readonly isSerialized?: boolean;
 }
 
 /** Opens the store and gives an empty collection whose name is unique per call. */
@@ -585,7 +588,7 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
     });
 
     test(`[entity-t109] a failed transaction keeps the writes others made meanwhile`, async (ctx) => {
-      if (!col.store.capabilities.hasTransactions) {
+      if (!col.store.capabilities.hasTransactions || target?.isSerialized === true) {
         ctx.skip();
       }
       await col.insert('o1', { v: 1 });

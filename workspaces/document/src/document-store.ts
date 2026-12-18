@@ -105,8 +105,22 @@ export abstract class DocumentRecordStore<
     try {
       return await call();
     } catch (e) {
-      throw documentErrors.map(e, { connection: this.name, driver: this.tech, ...params });
+      throw documentErrors.map(
+        e,
+        { connection: this.name, driver: this.tech, ...params },
+        (error) => this.isRegexLimit(error),
+      );
     }
+  }
+
+  /**
+   * Whether an error the document store did not map is the limit of a regular expression (a
+   * long text), answered as `StoreRegexLimitError`; none by default. A driver whose database
+   * answers its limit with a general error overrides it (entity-730).
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; adapters override it
+  protected isRegexLimit(_error: BaseError): boolean {
+    return false;
   }
 
   /**
@@ -149,7 +163,7 @@ export abstract class DocumentRecordStore<
 /** Turns the errors of `@leyyo/document` into the errors of `@leyyo/record`. */
 class DocumentErrors {
   /** The entity error of a document error, with its params and the document error as cause. */
-  map(e: unknown, params: ErrorParams): unknown {
+  map(e: unknown, params: ErrorParams, isRegexLimit: (error: BaseError) => boolean): unknown {
     if (!(e instanceof BaseError)) {
       return e;
     }
@@ -166,7 +180,7 @@ class DocumentErrors {
     if (e instanceof DocumentUnavailableError) {
       return StoreUnavailableError.from(e, own);
     }
-    if (e instanceof DocumentRegexLimitError) {
+    if (e instanceof DocumentRegexLimitError || isRegexLimit(e)) {
       // MongoDB's match limit: a client error, which the repository answers as InvalidFilterError.
       return StoreRegexLimitError.from(e, own);
     }

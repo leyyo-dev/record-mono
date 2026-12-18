@@ -47,6 +47,8 @@ the adapter of their database, not this package:
 
 - Every call goes to the document store, whose queries, transactions and indexes mean the same; its
   errors come out as the errors of `@leyyo/record` (`StoreExistsError`, `StoreChangedError`, ...).
+  An adapter whose database answers the limit of a regular expression with a general error
+  overrides `isRegexLimit(error)`, so it comes out as `StoreRegexLimitError` (Cosmos DB).
 - `.store(...)` takes the document store by its name, a DI token or itself; `main` when left out.
   A store of another kind stops the start (`leyyo.record.store.wrong-connection`).
 - The adapter connects the document store when it is not connected and never closes it (entity-t436).

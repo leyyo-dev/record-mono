@@ -1,13 +1,15 @@
-import { describe, test } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import type { StoreWhere } from '@leyyo/record';
+import { StoreRegexLimitError, type StoreWhere } from '@leyyo/record';
 import {
   recordStoreSuite,
   recordStoreUniqueSuite,
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
 import { OracleRecordStore } from '@leyyo/record-oracle';
-import { sqls, type SqlServerOptions } from '@leyyo/sql';
+import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
@@ -85,4 +87,53 @@ sqlSetupSuite({
   resetDatabases: () => {
     sqls.$testReset();
   },
+});
+
+describe('the limit of a regular expression (entity-730)', () => {
+  afterEach(async () => {
+    await testResets.$testRun();
+  });
+
+  test('[record-t32] ORA-12733 (an expression too long) is StoreRegexLimitError, other errors stay', () => {
+    const database = SqlOracle.create('regex-db')
+      .configure({ host: '127.0.0.1', database: 'regex', user: 'u' })
+      .attach();
+    const store = OracleRecordStore.create('regex').database(database).attach();
+    const error = SqlDatabaseError.from(Object.assign(new Error('too long'), { errorNum: 12733 }), {
+      database: 'regex-db',
+    });
+    assert.ok(store.mapError(error, { op: 'list' }) instanceof StoreRegexLimitError);
+    const other = SqlDatabaseError.from(Object.assign(new Error('other'), { errorNum: 942 }), {});
+    assert.equal(store.mapError(other, { op: 'list' }), other);
+  });
+
+  test.skipIf(!isSet)(
+    '[record-t33] on a real server the worst accepted expressions run over 200 000 characters and match a text over 4000',
+    async () => {
+      const target = await create(`regex_${String(process.pid)}_${String(Date.now())}`);
+      const col = target.collection;
+      try {
+        await col.insert('long', { body: 'a'.repeat(200_000) });
+        await col.insert('match', { body: `${'a'.repeat(200_000)}b` });
+        for (const pattern of [
+          '/^a*a?a?a?a?b$/',
+          `/a{0,15}${'a'.repeat(60)}b/`,
+          '/^[^b]*a{0,7}a?b$/',
+        ]) {
+          const where: StoreWhere[] = [
+            { path: 'body', op: 'matches', values: [pattern], isRegexAllowed: true },
+          ];
+          testMatch.same(
+            (await col.find({ where })).map((r) => r.key),
+            ['match'],
+            pattern,
+          );
+        }
+      } finally {
+        await target.dispose?.();
+        await col.store.close();
+      }
+    },
+    120_000,
+  );
 });

@@ -1,13 +1,15 @@
-import { describe, test } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { recordStores } from '@leyyo/record';
+import { recordStores, StoreRegexLimitError } from '@leyyo/record';
 import {
   recordStoreSuite,
   recordStoreUniqueSuite,
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
 import { MssqlRecordStore } from '@leyyo/record-mssql';
-import { sqls, type SqlServerOptions } from '@leyyo/sql';
+import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
@@ -93,4 +95,49 @@ sqlSetupSuite({
   resetDatabases: () => {
     sqls.$testReset();
   },
+});
+
+describe('the limit of a regular expression (entity-730)', () => {
+  afterEach(async () => {
+    await testResets.$testRun();
+  });
+
+  test('[record-t30] error 19311 (a text over the 2 MB of REGEXP_LIKE) is StoreRegexLimitError, other errors stay', () => {
+    const database = SqlMssql.create('regex-db')
+      .configure({ host: '127.0.0.1', database: 'regex', user: 'u' })
+      .attach();
+    const store = MssqlRecordStore.create('regex').database(database).attach();
+    const error = SqlDatabaseError.from(Object.assign(new Error('too long'), { number: 19311 }), {
+      database: 'regex-db',
+    });
+    assert.ok(store.mapError(error, { op: 'list' }) instanceof StoreRegexLimitError);
+    const other = SqlDatabaseError.from(Object.assign(new Error('other'), { number: 102 }), {});
+    assert.equal(store.mapError(other, { op: 'list' }), other);
+  });
+
+  test.skipIf(!isSet)(
+    '[record-t31] on a real server the worst accepted expression runs over 200 000 characters; a text over 2 MB is StoreRegexLimitError',
+    async () => {
+      const { collection, dispose } = await create(`regex_${String(Date.now())}`);
+      assert.ok(dispose);
+      try {
+        const pattern = '/^a*a?a?a?a?b$/';
+        const where = [
+          { path: 'body', op: 'matches' as const, values: [pattern], isRegexAllowed: true },
+        ];
+        await collection.insert('long', { body: 'a'.repeat(200_000) });
+        await collection.insert('match', { body: `${'a'.repeat(200_000)}b` });
+        testMatch.same(
+          (await collection.find({ where })).map((r) => r.key),
+          ['match'],
+        );
+        await collection.insert('huge', { body: 'a'.repeat(3_000_000) });
+        const error = await testTool.rejectionOf(collection.find({ where }));
+        assert.ok(error instanceof StoreRegexLimitError, String(error));
+      } finally {
+        await dispose();
+      }
+    },
+    120_000,
+  );
 });

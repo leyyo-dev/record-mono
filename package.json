@@ -35,7 +35,8 @@
     "workspaces/postgres",
     "workspaces/mysql",
     "workspaces/mssql",
-    "workspaces/oracle"
+    "workspaces/oracle",
+    "workspaces/sqlite"
   ],
   "engines": {
     "node": ">=24"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (2026-12-18)
+
+record: SQLite store (entity-551), regex limits on SQL Server, Oracle and Cosmos; Oracle matches over 4000 characters (entity-730)
+
 ## 0.1.3 (2026-12-16)
 
 Create the schema of .schema(...) with the first table on PostgreSQL and SQL Server (entity-634)
