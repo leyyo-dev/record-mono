@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13 (2026-12-23)
+
+the host uses the core's attach watch; a leftover source attached at the end of the start is awaited and fails the start (record-39)
+
 ## 0.1.12 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

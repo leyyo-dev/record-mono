@@ -18,6 +18,8 @@ import type { RecordStore } from './store.ts';
 
 const log = logger.named('leyyo.record.RecordStoreHost');
 const DEFAULT_CLOSE_MS = 10_000;
+/** The watch of the pool (`createAttachWatch` of `@leyyo/core`): the stores attached late. */
+const watch = storePool.watch;
 
 /**
  * Puts the record stores into the lifecycle: they open at bootstrap and close at shutdown.
@@ -29,11 +31,6 @@ const DEFAULT_CLOSE_MS = 10_000;
  */
 @Injectable()
 export class RecordStoreHost {
-  /** The opens of the stores attached after `connect`, not waited for yet. */
-  private _late: Promise<unknown>[] = [];
-  /** Whether the start still waits for the late ones (`connectLate` at `verify` has not run). */
-  private _isStarting = true;
-
   /**
    * Opens every attached store through `connections` of `@leyyo/core`; a store is always
    * required, so one that cannot open stops the start. Its state shows in `/infra/ready`.
@@ -43,11 +40,8 @@ export class RecordStoreHost {
     storePool.verify();
     const stores = storePool.list();
     // From here on a store is opened as it is attached (record-39).
-    this._late = [];
-    this._isStarting = true;
-    storePool.watch((store) => {
-      this._openLate(store);
-    });
+    watch.begin();
+    watch.watch(this._openLate);
     await Promise.all(stores.map((c) => connections.open(this._specOf(c))));
     this._registerChecks(stores);
   }
@@ -63,44 +57,26 @@ export class RecordStoreHost {
   @OnReady()
   @OnVerify()
   async connectLate(call?: HookCall): Promise<void> {
-    try {
-      while (this._late.length > 0) {
-        const batch = this._late;
-        this._late = [];
-        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
-        if (failed !== undefined) {
-          throw failed.reason;
-        }
-      }
-    } finally {
-      if (call?.stage !== 'ready') {
-        this._isStarting = false;
-      }
-    }
+    await watch.settle(call?.stage !== 'ready');
   }
 
   /**
    * Opens a store attached after `connect`, through `connections` like the others: known there at
    * once, so a use before the open ended waits for it. `connectLate` waits for it during the
-   * start; after it a failure is logged as an error.
+   * start; after it a failure is logged as an error. A field, so the same function is watched once
+   * however often the host starts.
    */
-  private _openLate(store: RecordStore): void {
+  private readonly _openLate = (store: RecordStore): void => {
     const spec = this._specOf(store);
     connections.register(spec);
     this._registerChecks([store]);
     const opening = connections.open(spec);
-    if (this._isStarting) {
-      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
-      opening.catch(() => undefined);
-      this._late.push(opening);
-      return;
-    }
-    opening.catch((e: unknown) => {
+    watch.late(opening, (e) => {
       log.error('a record store attached after the start failed to open', e, {
         store: store.name,
       });
     });
-  }
+  };
 
   /** How `connections` opens a store. */
   private _specOf(store: RecordStore): ConnectionSpec {
@@ -117,8 +93,7 @@ export class RecordStoreHost {
   /** Closes every connection concurrently, reporting failures and closing work past the deadline. */
   @OnShutdown()
   async close(call?: HookCall): Promise<void> {
-    storePool.unwatch();
-    this._late = [];
+    watch.unwatch();
     connections.stop('record-store');
     const budget = call?.timeoutMs ?? DEFAULT_CLOSE_MS;
     const timeoutMs = Math.max(0, budget - Math.min(budget / 10, 1000));

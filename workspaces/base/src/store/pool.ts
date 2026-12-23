@@ -1,4 +1,4 @@
-import { DeveloperError, testResets } from '@leyyo/core';
+import { createAttachWatch, DeveloperError, testResets, type AttachWatch } from '@leyyo/core';
 import { RECORD_DEFAULT_NAME, type RecordStore } from './store.ts';
 
 /** The record stores of the process, by name. */
@@ -23,8 +23,12 @@ export interface RecordStores {
 export class RecordStoresImpl implements RecordStores {
   private readonly _connections = new Map<string, RecordStore>();
   private readonly _pending = new Set<object>();
-  /** Who is told of every store attached from now on: the host, once it took its list. */
-  private _watcher: ((store: RecordStore) => void) | undefined;
+  /**
+   * Tells the host of every store attached once it took its list (inside a bootstrap hook that
+   * runs after the host, or while the application runs), so it is opened too (record-39); the
+   * watch of `@leyyo/core`, put back by `$testReset` as the one of a data-source pool.
+   */
+  readonly watch: AttachWatch<RecordStore> = createAttachWatch<RecordStore>();
 
   get(name = RECORD_DEFAULT_NAME): RecordStore {
     const found = this._connections.get(name);
@@ -49,20 +53,7 @@ export class RecordStoresImpl implements RecordStores {
   $testReset(): void {
     this._connections.clear();
     this._pending.clear();
-    this._watcher = undefined;
-  }
-
-  /**
-   * Sets who is told of every store attached from now on (inside a bootstrap hook that runs after
-   * the host, or while the application runs), so it is opened too (record-39).
-   */
-  watch(watcher: (store: RecordStore) => void): void {
-    this._watcher = watcher;
-  }
-
-  /** Ends the watch; the host at shutdown. */
-  unwatch(): void {
-    this._watcher = undefined;
+    this.watch.$testReset();
   }
 
   /** Remembers a setup until it is attached. */
@@ -88,7 +79,7 @@ export class RecordStoresImpl implements RecordStores {
       );
     }
     this._connections.set(connection.name, connection);
-    this._watcher?.(connection);
+    this.watch.added(connection);
   }
 
   /**

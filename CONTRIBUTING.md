@@ -36,7 +36,11 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
 - Stores attached after `RecordStoreHost.connect` ran (decided 2026-12-23, record-39, the agent's
   own decision): the host opens what is attached late; the application declares nothing. The pool
   tells the host of every attach (`storePool.watch`, from the moment the host took its list until
-  its shutdown hook; `recordStores.$testReset()` ends it too). The host registers the store with
+  its shutdown hook; `recordStores.$testReset()` ends it too). Since 2026-12-23 that watch is the
+  one of `@leyyo/core` 2.0.269 (`createAttachWatch`, a field of the pool as a data-source pool has
+  it), and the host's list of late opens, its start flag and the loop of `connectLate` are the
+  core's `begin`, `late` and `settle`; the pool is not a `DataSourcePool`, so it makes the watch
+  itself, without a reset key of its own (the pool's reset puts it back). The host registers the store with
   `connections` of `@leyyo/core` and begins its open in the attach itself, and gives it its health
   check. `RecordStore.ensureOpen()` (called by `_guarded` of the store and of its collections)
   waits for an open that `connections` knows and that has not ended, so the order of the hooks
