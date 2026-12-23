@@ -52,6 +52,16 @@ const store = recordStores.get('main');
   `@leyyo/record-testing`. A memory store is open from its creation, so a test needs no
   `.connect()` (`MemoryRecordStore.create().attach()`); after `close()` its calls fail with
   `StoreUnavailableError`, for a test of a store that is down (record-t10).
+- A store may be attached later than the start: inside a bootstrap or a ready hook of the
+  application (a driver chosen by the config), or while the application runs. `RecordStoreHost`
+  opens it as it is attached, nothing to declare (no `before: [RecordStoreHost]`, though that works
+  too, record-t46): it has its health check and closes at shutdown, and a call made while its open
+  is under way waits for that open (`store.ensureOpen()`, which every operation calls) instead of
+  failing as unavailable. During the start a store that cannot open still stops it, with the
+  error of its open (the `ready` or `verify` hook `RecordStoreHost.connectLate`); while the
+  application runs the failure is logged as an error and the next call tries again (record-t40 …
+  record-t45, record-t47, record-t48). `@leyyo/record` must be imported before
+  `lifecycle.start()`, as every package with hooks.
 
 ## Connection scope
 

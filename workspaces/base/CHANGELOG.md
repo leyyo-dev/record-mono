@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-23)
+
+record: a store or database attached after the host's bootstrap is opened, checked and closed by the host (record-39)
+
 ## 0.1.10 (2026-12-17)
 
 CouchDB record store: @leyyo/record-couchdb over @leyyo/document-couchdb, without transactions (record-15)

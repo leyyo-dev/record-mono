@@ -1,4 +1,4 @@
-import { BaseError, DeveloperError } from '@leyyo/core';
+import { BaseError, connections, DeveloperError } from '@leyyo/core';
 import type { StoreCollection, StoreRecord, StoreValue } from './collection.ts';
 import type { RecordConnectionScope } from './record-connection-scope.ts';
 import type { StoreCapabilityMode } from './store-capability-mode.ts';
@@ -211,6 +211,20 @@ export abstract class RecordStore<N = unknown> {
   abstract close(): Promise<void>;
 
   /**
+   * Waits for the open of a store that is not connected yet but known to `connections` of
+   * `@leyyo/core`: one attached after the host opened the others (inside a bootstrap hook, or while
+   * the application runs), whose open is under way or failed and is tried again here (record-39).
+   * Nothing for a connected store, and nothing without the host (a script connects it itself).
+   * Every operation of the store and its collections calls it.
+   * @throws {Error} what the open throws; {StoreUnavailableError} after the shutdown.
+   */
+  async ensureOpen(): Promise<void> {
+    if (!this.isConnected) {
+      await connections.find('record-store', this.name)?.ensureOpen();
+    }
+  }
+
+  /**
    * The collection (or table) of the name; created by a command, not here.
    * @throws {DeveloperError} `leyyo.record.store.invalid-collection`.
    */
@@ -344,6 +358,7 @@ export abstract class RecordStore<N = unknown> {
     call: () => Promise<T>,
     isOwn: (e: unknown) => boolean = () => false,
   ): Promise<T> {
+    await this.ensureOpen();
     if (!this.isConnected) {
       throw new StoreUnavailableError({ connection: this.name, driver: this.tech, op });
     }

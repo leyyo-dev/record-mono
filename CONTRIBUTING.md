@@ -33,6 +33,26 @@ package's `src/namespace.ts` (prefix `leyyo.record`, made with `leyyo g fqn leyy
 typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` add the class name,
 `FQN.of('X')` names anything else.
 
+- Stores attached after `RecordStoreHost.connect` ran (decided 2026-12-23, record-39, the agent's
+  own decision): the host opens what is attached late; the application declares nothing. The pool
+  tells the host of every attach (`storePool.watch`, from the moment the host took its list until
+  its shutdown hook; `recordStores.$testReset()` ends it too). The host registers the store with
+  `connections` of `@leyyo/core` and begins its open in the attach itself, and gives it its health
+  check. `RecordStore.ensureOpen()` (called by `_guarded` of the store and of its collections)
+  waits for an open that `connections` knows and that has not ended, so the order of the hooks
+  does not matter and no second open is made. `RecordStoreHost.connectLate`, a hook of `ready` and
+  of `verify`, waits for the late opens and throws the first failure, so the start fails with the
+  store's own error (`StoreUnavailableError` of a driver), never silently; after `verify` a
+  failure is logged as an error and the next call opens again. The shutdown hook closes every
+  store of the pool, late ones included, and ends the watch. The other way, a hook with
+  `before: [RecordStoreHost]`, works (the host is exported) but makes the application know the
+  host; it stays allowed. An application that still calls `store.connect()` itself next to the
+  host's open makes two `connect()` calls on the store; sharing two concurrent first calls is
+  the adapter's (`PooledRecordStore` leaves it to its connection), so the application drops its
+  own call.
+  After the shutdown `ensureOpen` fails with `StoreUnavailableError` (`op: 'down'`) for a store
+  that is not connected, where the operation's own name was given before.
+
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`. Every test name starts with its

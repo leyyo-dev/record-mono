@@ -633,6 +633,7 @@ export abstract class StoreCollection<N = unknown> {
   }
 
   private async _guarded<T>(op: string, call: () => Promise<T>): Promise<T> {
+    await this.store.ensureOpen();
     if (!this.store.isConnected) {
       throw new StoreUnavailableError({
         connection: this.store.name,
