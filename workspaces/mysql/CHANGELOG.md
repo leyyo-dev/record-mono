@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-23)
+
+ranges raised
+
 ## 0.1.5 (2026-12-23)
 
 SQL record stores: one writer for a path's keys, so a declared index serves the condition and the order; a changed index definition is reported (record-60)
