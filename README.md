@@ -52,19 +52,18 @@ millisecond, runs of one state). The caller adds no field for it. The key ends e
 find, with a window or without, on the databases and in the memory store of `/testing` alike:
 records with equal order values come by their key, never in the order they were written.
 
-The key runs in the direction of the last `orderBy` field on the SQL stores and in the memory
-store (`storeMatcher.keyDirection`): after an ascending field ascending, after a descending one
+The key runs in the direction of the last `orderBy` field, in every store
+(`storeMatcher.keyDirection`; the stores on `@leyyo/document` from its 2.0.48 on): after an ascending field ascending, after a descending one
 descending. So a descending order is the ascending one reversed, record for record, and the
-index that gives the ascending order gives the descending one read backward, without a sort. The
-stores on `@leyyo/document` end an order with the key ascending in both directions (Firestore, in
-a query it sorts itself, as the SQL stores); the pages of each store hold every record once all
-the same. Do not build on the order of records with equal order values across stores.
+index that gives the ascending order gives the descending one read backward, without a sort. How
+two keys compare is the store's own (a collation, the bytes of the id), so do not build on the
+order of records with equal order values across stores.
 
 ```ts
 const page = await uploads.find({
   where: [{ path: 'state', op: 'eq', values: ['uploading'] }],
   orderBy: [{ path: 'expiresAtMs', direction: 'asc' }], // read as: expiresAtMs, then the key
-  // { path: 'expiresAtMs', direction: 'desc' } on a SQL store: expiresAtMs DESC, then the key DESC
+  // { path: 'expiresAtMs', direction: 'desc' } is read as: expiresAtMs DESC, then the key DESC
   limit: 100,
   offset: 200,
 });
@@ -81,8 +80,8 @@ const page = await uploads.find({
 ### Keyset pages
 
 A find with `after` gives the records strictly after a place in the order of the query: the
-`orderBy` fields with their directions, then the key (in the direction of the last field on the
-SQL stores and the memory store), exactly the order the store writes. The place is the order values and the key of the last record read;
+`orderBy` fields with their directions, then the key (in the direction of the last field),
+exactly the order the store writes. The place is the order values and the key of the last record read;
 `storeMatcher.position(record, orderBy)` makes it of a record the caller holds. Nothing that
 happens before the place moves the page: a record that leaves an earlier page (removed, expired,
 written to another state), the record of the place itself being removed, an insert before it. No
@@ -133,17 +132,14 @@ for (;;) {
   pages are).
 - The stores on `@leyyo/document` (MongoDB, Couchbase, Cosmos DB, CouchDB, DynamoDB, Firestore,
   and `DocumentRecordStore` of any other) hand the place to the document layer (`after` of its
-  `find`, `@leyyo/document` 2.0.47 and later), whose key is the key of the record: MongoDB and
+  `find`, `@leyyo/document` 2.0.48 and later), whose key is the key of the record: MongoDB and
   Couchbase compare the place in the query, Firestore reads from a cursor on a query it sorts
   itself, Cosmos DB compares it in the statement of a query it sorts itself, and DynamoDB and
   CouchDB, which sort nothing in the database, compare it in the scan the layer sorts. What each
   costs, and where the layer reads past the place instead (a place with a list or an object on
   MongoDB and Cosmos DB, an inequality on another field on Firestore), is in the README of
   `@leyyo/document`, "Keyset pages". On MongoDB a missing field and `null` are one place of the
-  order. On Firestore a query it sorts itself ends with the key in the direction of the last
-  order term (Firestore's own rule), so after a descending last term the records of equal order
-  values come by their key descending, in a find and in its pages alike; the pages still hold
-  every record once.
+  order.
 - Every store reads the page itself: a store of your own (`StoreCollection.readQuery`) gets the
   `after` of the query and answers the records strictly after it. One that reads no `after`
   answers the first page again, and a loop over the pages would never end: `StoreCollection.find`
@@ -171,7 +167,7 @@ place in each driver, so the planner of the database matches them.
 | ---------- | ---------------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------- | -------------------------------------- |
 | PostgreSQL | the `jsonb` value, `ASC NULLS FIRST`                                         | appended by the layer                  | index scan, no sort                       | `Index Scan Backward`, no sort         |
 | MySQL      | rank, number (`DOUBLE`), first 250 characters                                | in every InnoDB index                  | index lookup, no sort                     | index lookup `(reverse)`, no sort      |
-| SQL Server | three computed columns: rank, number (`float`, stored), first 250 characters | in every index (clustered primary key) | index seek, no sort                       | not run (the same statement, backward) |
+| SQL Server | three computed columns: rank, number (`float`, stored), first 250 characters | in every index (clustered primary key) | index seek, no sort                       | `Index Seek` backward, no sort         |
 | Oracle     | rank (descending), number (`BINARY_DOUBLE`), first 1000 bytes                | appended by the layer                  | index range scan, `WINDOW NOSORT STOPKEY` | not run (the same statement, backward) |
 | SQLite     | rank, value                                                                  | in every index (`WITHOUT ROWID`)       | index search, no sort                     | index search, no temporary B-tree      |
 
@@ -226,8 +222,8 @@ place in each driver, so the planner of the database matches them.
   (`ensureIndex`) forgets its shapes; at most 64 shapes are kept per store.
 
 - A descending order (`n DESC`, then the key descending), of a page or of a find without a
-  window, reads the index backward on PostgreSQL, MySQL and SQLite, without a sort (record-t87;
-  SQL Server and Oracle get the same statement and were not run for it). An order of several
+  window, reads the index backward on PostgreSQL, MySQL, SQL Server and SQLite, without a sort
+  (record-t87; Oracle gets the same statement and was not run for it). An order of several
   fields in mixed directions (`a ASC, b DESC`) is in no index, forward or backward, and sorts.
 - An index made by an older version, or made of a declaration that changed since (another list
   of fields under the same name), stays as it is: no start and no schema command drops an

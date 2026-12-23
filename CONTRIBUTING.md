@@ -68,9 +68,10 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   rows with identical `ORDER BY` values come "in any order", differently with a `LIMIT`).
   - The rule: an ordered query with a window (`limit`, `offset` or both; since the same day
     every ordered query, see "Every ordered find" below) ends its order with the
-    key of the record, in every store; the caller adds no field. (Ascending at first; since the
-    same day in the direction of the last order term on the SQL stores and the memory store,
-    see "The follow-ups of the paging work" below.) The key is a column
+    key of the record, in every store; the caller adds no field. (Ascending at first; now in the
+    direction of the last order term in every store: the SQL stores and the memory store since the
+    same day, the stores on `@leyyo/document` since its 2.0.48, 2026-12-24; see "The follow-ups
+    of the paging work" below.) The key is a column
     (or the document id), never a path of the value, so an `orderBy` cannot name it and there is
     no second term to leave out. A value field that repeats the key (`id`) in an `orderBy` is
     redundant from now on, not wrong.
@@ -79,7 +80,8 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     sort. The document stores had it in `@leyyo/document` already, and nothing changed here:
     MongoDB sorts by the paths and `_id`, Couchbase by the paths and `META().id`, Cosmos DB by
     the path and the id (its composite index), CouchDB and DynamoDB never sort in the database
-    (the base sorts a scan by the paths, then the key), and Firestore's own sort ends with
+    (the base sorts a scan by the paths, then the key), each with the key in the direction of the
+    last term since 2026-12-24, and Firestore's own sort ends with
     `__name__` by Firestore's rule (Standard edition: "If an order on `__name__` is not
     specified, it is appended by default", in the direction of the last order; the Enterprise
     edition promises no stable order, which is the document driver's to close).
@@ -230,12 +232,10 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     base path had no store left (the memory store and the SQL stores read the page themselves)
     and was removed with its four members, not deprecated: `StoreCollection.readQuery` now gets
     every `after`, and a store of its own answers it. Decided by proposal, by the session that
-    works the todo, not by the user yet. The order: the layer ends an order with the key
-    ascending on MongoDB (`_id`), Couchbase (`META().id`), Cosmos DB and the scan path (CouchDB,
-    DynamoDB), as this layer promises. Firestore's native order ends with the document id in the
-    direction of the last order term, so a descending last term gives ties by key descending
-    there; that was so before `after` (a find without a window too), the cursor follows the same
-    written order, so the pages are whole, and the README says it. Run with it: `record-t73`,
+    works the todo, not by the user yet. The order: the layer ends an order with the key in
+    the direction of the last order term in every store (`@leyyo/document` 2.0.48, the floor
+    since 2026-12-24; before, ascending everywhere but on Firestore's native path), as this
+    layer promises. Run with it: `record-t73`,
     `record-t74`, `record-t75` on MongoDB, Couchbase, CouchDB, the Firestore emulator and
     DynamoDB Local; `record-t64` where the store runs it. Cosmos DB was not run (no
     emulator started).
@@ -288,16 +288,19 @@ B-TREE FOR LAST TERM OF ORDER BY` → the search alone. A find without a window:
       SQLite the same gain; PostgreSQL sorts the 380 rows of a bitmap scan by choice, as it
       does ascending. SQL Server and Oracle get the same statement from the same code
       (`d.[key] DESC`; Oracle's index `(rank DESC, number, text, key)` read backward is `rank
-ASC, number DESC, text DESC, key DESC`, the order written); neither was run, their
-      containers are heavy. `record-t87` asserts the plan on each server when it runs.
-    - What it does not reach: the stores on `@leyyo/document` order in the document layer
-      (MongoDB `_id` ascending, Couchbase `META().id`, Cosmos DB, the scan path), which is
-      another repository; they keep the key ascending in both directions, and Firestore's own
-      order already ran with the last term. So the order of ties in a descending find differs
-      between the SQL stores and most document stores until the layer takes the rule
-      (`@leyyo/document`: the same gain there, a compound index read backward). `record-t61`
-      of the shared suite therefore takes either order for a descending read, the same one in
-      every read of a store; the pages of every store still hold every record once.
+ASC, number DESC, text DESC, key DESC`, the order written). SQL Server
+      2025 was run on 2026-12-24 (20 000 rows, 1 900 matching): `Index Seek` with
+      `ScanDirection="BACKWARD"` and a key lookup, no `Sort`, for the page (60 index rows read), the
+      find without a window and the page by `after` (whose place is a bound of the seek,
+      `ScanType="LE"`). Oracle was not run. `record-t87` asserts the plan on each server.
+    - The stores on `@leyyo/document` (2026-12-24): the document layer took the same rule in
+      its 2.0.48 (leyyo/document-mono, design section 13), so every store orders ties one way.
+      The floors rose with it, because the shared suite and the README rely on it now:
+      `@leyyo/document` ^2.0.48 (the order of a scan: CouchDB, DynamoDB), and
+      `@leyyo/document-mongodb` ^2.0.33, `-couchbase` ^2.0.31 and `-cosmos` ^2.0.27, which write
+      the order themselves. `-firestore` had the rule before, `-couchdb` and `-dynamodb` take it
+      from the layer: their floors stay. `record-t61` asserts the one order, in both directions.
+      Decided by proposal (2026-12-24).
   - A descending page by `after` has its bound. The rows after a value of a descending first
     term are two ranges of the index (at or below the value; then the rows without the field,
     whose keys are NULL and come last), so they are read in two statements
@@ -353,8 +356,8 @@ ASC, number DESC, text DESC, key DESC`, the order written); neither was run, the
     database), `record-t92` (the servers).
   - Left: strings sorted by their first 250 characters (MySQL, SQL Server) or 1000 bytes
     (Oracle); Oracle's histograms and its drift check without paths; Firestore's window without
-    an order; Cosmos DB not run; SQL Server and Oracle not run for the descending plans; the
-    key direction of the document layer.
+    an order; Cosmos DB not run; Oracle not run for the descending plans. (SQL Server passed
+    `record-t87`, `record-t90` and `record-t92` on 2026-12-24.)
 
 - Ordered reads of records with big values (decided 2026-12-23; decided by proposal, by the
   session that works the todo, not by the user yet). Found by file-mono on MySQL 8.4: the links
@@ -461,6 +464,39 @@ using PRIMARY`. The conditions, the keyset condition and the parameters are thos
   - Left: `isLocking` is set for PostgreSQL and MySQL only; SQL Server and Oracle lock a read in
     a transaction too and were not run. Firestore, DynamoDB, Cosmos DB and CouchDB have no fake
     and no provoked abort; their mapping is the shared one of the memory document store.
+
+- Creations at once (scheduler-375, decided by proposal (2026-12-24)). Two schedulers that opened
+  together on SQL Server were rejected now and then. "Create unless it exists" is a check and a
+  creation, and on two databases they are not one step:
+  | Store      | The statement                                | What the later of two sessions got                                                                                                     |
+  | ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+  | SQL Server | `IF ... IS NULL CREATE`                      | 2714 (table), 2759 after 2714 (schema), 2705 (computed column), 1913 (index), rarely 1205 (deadlock)                                   |
+  | PostgreSQL | `CREATE ... IF NOT EXISTS`                   | 23505 on an index of `pg_catalog` (schema, row type of a table, index), which came out as `StoreExistsError`; 42710, 42P07             |
+  | MySQL      | `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX` | nothing: a metadata lock makes them wait, and `ER_DUP_KEYNAME` was read as "made" already                                              |
+  | SQLite     | `CREATE ... IF NOT EXISTS`                   | nothing with a busy timeout (4 processes on one file); without one every statement may fail with "database is locked", creation or not |
+  | Oracle     | PL/SQL that ignores ORA-00955 and ORA-01408  | not run; the creation itself is the check                                                                                              |
+  - Measured (rounds in which a store was rejected; every store on a connection of its own):
+    SQL Server 2025, 2 stores, 100 rounds: tables 79, indexes 100, all of it 100; PostgreSQL 16,
+    2 stores, 200 rounds: tables 2 to 8, indexes 195 to 198, all of it 200. After: 0 of 200 with
+    2 stores and 0 of 100 with 6 on SQL Server, 0 of 400 and 0 of 200 on PostgreSQL. MySQL and
+    SQLite: 0 of 200 before.
+  - Why it showed on SQL Server alone: `RecordCollection.ensure` runs again as a whole, 3 times in
+    all. A PostgreSQL index is one statement, a SQL Server index of two fields is seven, and two
+    stores in step can lose one each time: 22 of 100 starts of 2 stores were still rejected, 33
+    of 50 with 6.
+  - The fix is per statement: `SqlStoreCollection._create` runs the same statement again when the
+    dialect says that the error is a lost race (`SqlDialect.isCreateRace`) or the database
+    stopped it as a deadlock, 5 times in all. Its own check then sees the winner's object.
+    Weighed: (a) read the error as "made" and go on, which takes a view or a constraint of that
+    name for the table; (b) `sp_getapplock`, which needs a transaction around the index build,
+    guards only against stores that take the same lock (not a migration, not an older version)
+    and helps no other database; (c) the statement again: taken. A name that something else holds
+    still fails with its error (`record-t97`), and so does a unique index over records that break
+    it (a 23505 outside `pg_catalog` is no race). Definitions are compared where they were:
+    `inspect` after the creation names an index of another definition (`changed`).
+  - Tests: `record-t95` (every dialect, the fake database), `record-t96` (`test/sql-race.ts`, 4
+    stores on PostgreSQL, MySQL and SQL Server; it fails on the first two of the table above
+    without the second run), `record-t97` (SQL Server).
 
 ## Tests
 

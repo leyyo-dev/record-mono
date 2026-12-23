@@ -13,6 +13,7 @@ import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
 import { vitestKit } from '@leyyo/test/vitest';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
+import { sqlRaceSuite } from '../../../test/sql-race.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_MSSQL_HOST is set, with the other SQL_MSSQL_* keys of the
@@ -30,6 +31,17 @@ const server = (): SqlServerOptions => ({
   password: env['password'],
 });
 
+/** Drops a schema and its tables. */
+const dropSchema = async (database: SqlMssql, name: string): Promise<void> => {
+  const { rows } = await database.execute<{ name: string }>(
+    `SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('${name}')`,
+  );
+  for (const row of rows) {
+    await database.execute(`DROP TABLE [${name}].[${row.name}]`);
+  }
+  await database.execute(`DROP SCHEMA IF EXISTS [${name}]`);
+};
+
 const create: RecordStoreSuiteFactory = async (name) => {
   const prefix = name.replaceAll('_', '-');
   const database = SqlMssql.create(`${prefix}-db`)
@@ -45,13 +57,7 @@ const create: RecordStoreSuiteFactory = async (name) => {
   return {
     collection,
     dispose: async () => {
-      const { rows } = await database.execute<{ name: string }>(
-        `SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('${name}')`,
-      );
-      for (const row of rows) {
-        await database.execute(`DROP TABLE [${name}].[${row.name}]`);
-      }
-      await database.execute(`DROP SCHEMA [${name}]`);
+      await dropSchema(database, name);
       await database.close();
     },
   };
@@ -96,6 +102,8 @@ describe.skipIf(!isSet)('mssql indexes', () => {
     rows: 20_000,
     analyze: (table) => [`UPDATE STATISTICS ${table}`],
     sort: /PhysicalOp="Sort"/,
+    // The place is a bound of the seek, read backward.
+    bound: /ScanDirection="BACKWARD"[\s\S]*ScanType="LE"/,
     oldIndex: (table, name) => [
       oldColumn(table, `${name}_0`, 'state'),
       oldColumn(table, `${name}_1`, 'n'),
@@ -140,6 +148,67 @@ describe.skipIf(!isSet)('the schema of the store', () => {
   });
 });
 
+describe.skipIf(!isSet)('mssql races', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mssql',
+    target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
+    kind: 'container',
+  });
+  sqlRaceSuite({
+    open: async (name, count) => {
+      const databases = Array.from({ length: count }, (_v, i) =>
+        SqlMssql.create(`race-${String(i)}-db`)
+          .configure(server())
+          .native({ options: { trustServerCertificate: true } })
+          .attach(),
+      );
+      await Promise.all(databases.map((d) => d.connect()));
+      const stores = databases.map((d, i) =>
+        MssqlRecordStore.create(`race-${String(i)}`)
+          .database(d)
+          .schema(name)
+          .attach(),
+      );
+      await Promise.all(stores.map((s) => s.connect()));
+      return {
+        stores,
+        dispose: async () => {
+          const [first] = databases;
+          assert.ok(first);
+          await dropSchema(first, name);
+          await Promise.all(databases.map((d) => d.close()));
+          recordStores.$testReset();
+          sqls.$testReset();
+        },
+      };
+    },
+  });
+});
+
+describe.skipIf(!isSet)('a name something else holds', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mssql',
+    target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
+    kind: 'container',
+  });
+  test('[record-t97] a table whose name a view holds is no lost race: error 2714 is thrown', async () => {
+    const name = `held_${String(Date.now())}`;
+    const { collection, dispose } = await create(name);
+    assert.ok(dispose);
+    const { store } = collection;
+    assert.ok(store instanceof MssqlRecordStore);
+    try {
+      await store.native.execute(`CREATE VIEW [${name}].[held] AS SELECT 1 AS n`);
+      const error = await testTool.rejectionOf(store.collection('held').ensureCollection());
+      assert.ok(error instanceof SqlDatabaseError, String(error));
+      assert.equal((error.$causes[0] as { number?: unknown }).number, 2714);
+    } finally {
+      await store.native.execute(`DROP VIEW IF EXISTS [${name}].[held]`);
+      await dispose();
+    }
+  });
+});
+
 sqlSetupSuite({
   role: 'mssql',
   create: (name) => MssqlRecordStore.create(name),
@@ -165,6 +234,22 @@ sqlSetupSuite({
       }),
     ].join('|'),
   hasIndexPaths: true,
+  // As mssql throws them: the number of the last message, the ones before it apart.
+  createRaces: [
+    ...[2714, 1913, 2705].map(
+      (number) => () => SqlDatabaseError.from(Object.assign(new Error('taken'), { number }), {}),
+    ),
+    ...[2759, 1750].map(
+      (number) => () =>
+        SqlDatabaseError.from(
+          Object.assign(new Error('failed due to previous errors'), {
+            number,
+            precedingErrors: [Object.assign(new Error('taken'), { number: 2714 })],
+          }),
+          {},
+        ),
+    ),
+  ],
   resetDatabases: () => {
     sqls.$testReset();
   },

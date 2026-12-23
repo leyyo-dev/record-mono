@@ -7,12 +7,13 @@ import {
   recordStoreUniqueSuite,
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
-import { StoreRegexLimitError } from '@leyyo/record';
+import { recordStores, StoreRegexLimitError } from '@leyyo/record';
 import { MysqlRecordStore } from '@leyyo/record-mysql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
 import { vitestKit } from '@leyyo/test/vitest';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
+import { sqlRaceSuite } from '../../../test/sql-race.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_MYSQL_HOST is set, with the other SQL_MYSQL_* keys of the
@@ -83,6 +84,41 @@ describe.skipIf(!isSet)('mysql indexes', () => {
       `CREATE INDEX \`${name}\` ON ${table} (${oldKey('state')}, ${oldKey('n')})`,
     ],
     dropIndex: (table, name) => [`DROP INDEX \`${name}\` ON ${table}`],
+  });
+});
+
+describe.skipIf(!isSet)('mysql races', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mysql',
+    target: 'MySQL 8.4 (mysql:8.4)',
+    kind: 'container',
+  });
+  sqlRaceSuite({
+    open: async (name, count) => {
+      const databases = Array.from({ length: count }, (_v, i) =>
+        SqlMysql.create(`race-${String(i)}-db`)
+          .configure(server())
+          .attach(),
+      );
+      await Promise.all(databases.map((d) => d.connect()));
+      await databases[0]?.execute(`CREATE SCHEMA ${name}`);
+      const stores = databases.map((d, i) =>
+        MysqlRecordStore.create(`race-${String(i)}`)
+          .database(d)
+          .schema(name)
+          .attach(),
+      );
+      await Promise.all(stores.map((s) => s.connect()));
+      return {
+        stores,
+        dispose: async () => {
+          await databases[0]?.execute(`DROP DATABASE IF EXISTS ${name}`);
+          await Promise.all(databases.map((d) => d.close()));
+          recordStores.$testReset();
+          sqls.$testReset();
+        },
+      };
+    },
   });
 });
 

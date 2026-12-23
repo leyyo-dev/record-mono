@@ -56,8 +56,8 @@ export interface StoreMatcher {
    * The direction the key of the record ends an order in: that of its last term, so an order
    * whose terms run one way is the exact reverse of the same order the other way, and an index
    * of the paths read backward gives a descending order as it gives the ascending one forward.
-   * Ascending without a term. The SQL stores and the memory store order by it; what the stores
-   * on `@leyyo/document` do is the document layer's.
+   * Ascending without a term. Every store orders by it, the stores on `@leyyo/document` by the
+   * same rule of the document layer.
    */
   keyDirection(orderBy: readonly StoreOrder[]): 'asc' | 'desc';
   /** The items of the window: `offset` skipped, at most `limit` kept. */

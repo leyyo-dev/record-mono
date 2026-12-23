@@ -465,7 +465,7 @@ export abstract class StoreCollection<N = unknown> {
    */
   protected readonly canSelectNatively: boolean = false;
   /**
-   * Runs a checked query: the conditions, the order (ended with the key of the record, ascending),
+   * Runs a checked query: the conditions, the order (ended with the key of the record, `storeMatcher.keyDirection`),
    * the window, and the keyset page of `StoreQuery.after` (the records strictly after the place in
    * that order). Every store reads the page itself; the base has no second way.
    */

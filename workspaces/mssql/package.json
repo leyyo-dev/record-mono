@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-mssql",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Record stores of @leyyo/record on Microsoft SQL Server 2025 and Azure SQL, over @leyyo/sql-mssql: a (key, value json, cas) table per collection on the native json type",
   "keywords": [
     "leyyo",

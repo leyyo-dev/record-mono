@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 (2026-12-24)
+
+a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)
+
 ## 0.1.8 (2026-12-23)
 
 keyset pages (after), index drift by field list, group order on every ordered or windowed group read (record-60)

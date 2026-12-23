@@ -82,4 +82,6 @@ database, not this package:
   database with `connectionScope: 'request'` is `leyyo.record.store.unsupported-scope`: the
   adapters run on a client for the process only);
   `.schema(...)` the schema of the tables. Tables (`ensureTable`) and indexes (`ensureIndex`) are created by a command, never on
-  connect (entity-t754).
+  connect (entity-t754). Stores that create the same ones at once (pods that start together) all
+  succeed: a creation that lost to another session, or was stopped as a deadlock, runs again, 5
+  times at most (`SqlDialect.isCreateRace`, record-t95, record-t96); any other error is thrown at once.

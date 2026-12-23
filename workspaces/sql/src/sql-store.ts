@@ -99,6 +99,11 @@ export class SqlRecordStoreSetup<
 }
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/**
+ * How often a statement that creates a schema, a table or an index runs in all while it loses to
+ * other creators: the second run finds what the winner made, the rest are for deadlocks.
+ */
+const CREATE_TRIES = 5;
 
 /** A new CAS. */
 function newCas(): string {
@@ -464,12 +469,15 @@ export class SqlStoreCollection extends StoreCollection<string> {
     return this.native;
   }
 
-  /** Creates the table unless it exists; run by a command, never on connect. */
+  /**
+   * Creates the table unless it exists; run by a command, never on connect. Stores that create it
+   * at once all succeed (`_create`).
+   */
   async ensureTable(): Promise<void> {
     const schema = this._store.schema;
     const ofSchema = schema === undefined ? [] : (this._dialect.createSchema?.(schema) ?? []);
     for (const statement of [...ofSchema, ...this._dialect.createTable(this.table, this.name)]) {
-      await this._run(undefined, statement);
+      await this._create(statement);
     }
   }
 
@@ -977,9 +985,32 @@ export class SqlStoreCollection extends StoreCollection<string> {
     this._store.deferring.clear(this.table);
     for (const statement of this._dialect.createIndex(this.table, index)) {
       try {
-        await this._run(undefined, statement);
+        await this._create(statement);
       } catch (e) {
         if (!this._dialect.isExistingIndex(e)) {
+          throw e;
+        }
+      }
+    }
+  }
+
+  /**
+   * Runs a statement that creates something unless it exists. The check and the creation are not
+   * one step on every database, so of two stores that run it at once one may fail on what the
+   * other just made (`SqlDialect.isCreateRace`), or be stopped as a deadlock. That one runs the
+   * same statement again, whose check now sees the winner's object. A name that something else
+   * holds (a view) still fails then, and the last error is thrown; every other error at once.
+   */
+  private async _create(statement: string): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this._run(undefined, statement);
+        return;
+      } catch (e) {
+        const isRace =
+          e instanceof StoreAbortedError ||
+          (e instanceof BaseError && this._dialect.isCreateRace(e));
+        if (!isRace || attempt >= CREATE_TRIES) {
           throw e;
         }
       }

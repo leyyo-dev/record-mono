@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-24)
+
+a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)
+
 ## 0.1.10 (2026-12-24)
 
 a store's own abort is StoreAbortedError, mapped in the SQL and document bases (common-2070)

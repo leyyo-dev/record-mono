@@ -438,10 +438,9 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   /**
    * Creates the table or collection and its indexes unless they exist, once; run by the schema step
    * of the collection (`leyyo run core.schema`) or at the start of a development run, never on
-   * every connect. Pods that start together race for the same objects, and PostgreSQL's
-   * `CREATE ... IF NOT EXISTS` fails on its catalog against a creation still running
-   * (`pg_type_typname_nsp_index`, `type ... already exists`), so a failed run goes again, up to 3
-   * times in all: the next finds what the other pod made. A failure that stays (a missing
+   * every connect. Pods that start together race for the same objects. The SQL stores settle that
+   * race per statement themselves; for every other store a failed run goes again, up to 3 times in
+   * all: the next finds what the other pod made. A failure that stays (a missing
    * permission) is thrown by the last try, a `DeveloperError` at once.
    */
   async ensure(): Promise<void> {

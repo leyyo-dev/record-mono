@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-couchbase",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Record stores of @leyyo/record on Couchbase, over @leyyo/document-couchbase",
   "keywords": [
     "leyyo",
@@ -58,15 +58,15 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/document": "^2.0.47",
-    "@leyyo/document-couchbase": "^2.0.10",
+    "@leyyo/document": "^2.0.48",
+    "@leyyo/document-couchbase": "^2.0.31",
     "@leyyo/record": "^0.1.0",
     "@leyyo/record-document": "^0.1.0"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/document": "^2.0.47",
-    "@leyyo/document-couchbase": "^2.0.10",
+    "@leyyo/document": "^2.0.48",
+    "@leyyo/document-couchbase": "^2.0.31",
     "@leyyo/record": "*",
     "@leyyo/record-document": "*",
     "@leyyo/record-testing": "*",

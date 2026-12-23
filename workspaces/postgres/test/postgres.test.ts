@@ -18,6 +18,7 @@ import {
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { vitestKit } from '@leyyo/test/vitest';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
+import { sqlRaceSuite } from '../../../test/sql-race.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_POSTGRES_HOST is set, with the other SQL_POSTGRES_* keys of the
@@ -115,6 +116,40 @@ describe.skipIf(!isSet)('the schema of the store', () => {
   });
 });
 
+describe.skipIf(!isSet)('postgres races', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-postgres',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
+  sqlRaceSuite({
+    open: async (name, count) => {
+      const databases = Array.from({ length: count }, (_v, i) =>
+        SqlPostgres.create(`race-${String(i)}-db`)
+          .configure(server())
+          .attach(),
+      );
+      await Promise.all(databases.map((d) => d.connect()));
+      const stores = databases.map((d, i) =>
+        PostgresRecordStore.create(`race-${String(i)}`)
+          .database(d)
+          .schema(name)
+          .attach(),
+      );
+      await Promise.all(stores.map((s) => s.connect()));
+      return {
+        stores,
+        dispose: async () => {
+          await databases[0]?.execute(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
+          await Promise.all(databases.map((d) => d.close()));
+          recordStores.$testReset();
+          sqls.$testReset();
+        },
+      };
+    },
+  });
+});
+
 sqlSetupSuite({
   role: 'postgres',
   create: (name) => PostgresRecordStore.create(name),
@@ -131,6 +166,20 @@ sqlSetupSuite({
     ].join(', ') +
     ')',
   hasIndexPaths: true,
+  createRaces: [
+    ...['42P07', '42710', '42P06'].map(
+      (code) => () => SqlDatabaseError.from(Object.assign(new Error('taken'), { code }), {}),
+    ),
+    () =>
+      SqlDuplicateError.from(
+        Object.assign(new Error('duplicate key value'), {
+          code: '23505',
+          schema: 'pg_catalog',
+          constraint: 'pg_type_typname_nsp_index',
+        }),
+        { constraint: 'pg_type_typname_nsp_index' },
+      ),
+  ],
   resetDatabases: () => {
     sqls.$testReset();
   },

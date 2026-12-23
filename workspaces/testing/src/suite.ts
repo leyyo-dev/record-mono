@@ -298,7 +298,7 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       );
     });
 
-    test(`[record-t61] pages of records with equal order values hold every record once, ties by key, also without a window`, async () => {
+    test(`[record-t61] pages of records with equal order values hold every record once, ties by key in the direction of the order, also without a window`, async () => {
       // Written in no order of the keys, so the place of a tie is not the place of its write.
       const ids = Array.from({ length: 30 }, (_v, i) => `tie:${String(i).padStart(2, '0')}`);
       const shuffled = ids.map((_id, i) => ids[(i * 7 + 3) % ids.length] ?? '');
@@ -323,24 +323,19 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       };
       const even = ids.filter((_id, i) => i % 2 === 0);
       const odd = ids.filter((_id, i) => i % 2 === 1);
-      // Descending, the key runs with the order (the SQL stores, the memory store) or stays
-      // ascending (the stores on `@leyyo/document`): one of the two, the same in every read.
-      const directed = [...[...odd].reverse(), ...[...even].reverse()];
-      const ascending = [...odd, ...even];
-      let descending: readonly string[] | undefined;
-      const isDescending = (found: readonly string[]): void => {
-        descending ??= found[0] === directed[0] ? directed : ascending;
-        testMatch.same(found, descending);
-      };
+      // The key runs in the direction of the last order term, so a descending order is the
+      // ascending one reversed.
+      const ascending = [...even, ...odd];
+      const descending = [...ascending].reverse();
       for (const limit of [4, 7]) {
         const asc = await paged('asc', limit);
         // Every record once: none skipped, none repeated.
         testMatch.same([...asc].sort(), ids);
-        // The key is the last order term, ascending.
-        testMatch.same(asc, [...even, ...odd]);
+        // The key is the last order term.
+        testMatch.same(asc, ascending);
         const desc = await paged('desc', limit);
         testMatch.same([...desc].sort(), ids);
-        isDescending(desc);
+        testMatch.same(desc, descending);
       }
       // Without a window too: the key ends every order, so ties never come as they were written.
       for (const direction of ['asc', 'desc'] as const) {
@@ -351,11 +346,7 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
             isConsistent: true,
           })
         ).map((r) => r.key);
-        if (direction === 'asc') {
-          testMatch.same(all, [...even, ...odd]);
-        } else {
-          isDescending(all);
-        }
+        testMatch.same(all, direction === 'asc' ? ascending : descending);
       }
     });
 

@@ -1,3 +1,4 @@
+import type { BaseError } from '@leyyo/core';
 import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar, StoreWhere } from '@leyyo/record';
 import {
   SqlBuilder,
@@ -20,6 +21,10 @@ type PgPool = SqlPostgres['native'];
 type PgClient = PgPool['connect'] extends { (): Promise<infer C>; (callback: never): void }
   ? C
   : never;
+
+// duplicate_table (an index too), duplicate_object (the row type of a table), duplicate_schema.
+const TAKEN: readonly unknown[] = ['42P07', '42710', '42P06'];
+const UNIQUE_VIOLATION = '23505';
 
 /**
  * Conditions over a `jsonb` column. Paths are `#>` paths, which never step into arrays; strings
@@ -381,6 +386,18 @@ class PostgresDialect extends SqlDialect {
       }
       const path = ('any' in part ? part.any : part.path).split('.').join(',');
       return 'any' in part ? [path, ...this._wherePaths(part.where)] : [path];
+    });
+  }
+
+  /**
+   * `IF NOT EXISTS` does not see a creation that is still running, so the later one waits and then
+   * fails: on a unique index of the catalog (23505 in `pg_catalog`), or because the name is taken.
+   * A 23505 of the table itself (a unique index over records that break it) is no race.
+   */
+  override isCreateRace(error: BaseError): boolean {
+    return error.$causes.some((cause) => {
+      const { code, schema } = cause as { code?: unknown; schema?: unknown };
+      return TAKEN.includes(code) || (code === UNIQUE_VIOLATION && schema === 'pg_catalog');
     });
   }
 

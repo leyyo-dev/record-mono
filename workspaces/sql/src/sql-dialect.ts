@@ -203,6 +203,17 @@ export abstract class SqlDialect {
     return e === undefined;
   }
 
+  /**
+   * Whether the error of a statement that creates a schema, a table or an index unless it exists
+   * says that another session made the same object between the check and the creation (SQL
+   * Server's `IF ... IS NULL CREATE`, PostgreSQL's `CREATE ... IF NOT EXISTS`): the store runs the
+   * statement again. False by default, for a database that checks and creates in one step.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; dialects override it
+  isCreateRace(_error: BaseError): boolean {
+    return false;
+  }
+
   /** Whether a broken constraint is the primary key (the record's key), not a unique index. */
   abstract isPrimaryKey(constraint: string): boolean;
 

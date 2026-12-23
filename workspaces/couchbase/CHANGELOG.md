@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-24)
+
+a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)
+
 ## 0.1.5 (2026-12-23)
 
 MySQL: an ordered find of big records is resent in two steps on a sort overflow; document stores seek by after natively (record-60)

@@ -3,7 +3,7 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { container, DeveloperError, token } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { recordStores, type StoreIndex } from '@leyyo/record';
+import { recordStores, StoreAbortedError, type StoreIndex } from '@leyyo/record';
 import type { SqlDialect, SqlRecordStore } from '@leyyo/record-sql';
 
 /** The setup of a SQL record store, as the suite drives it. */
@@ -50,6 +50,11 @@ export interface SqlSetupTarget {
    * has one and the dialect reads again in two steps (`SqlDialect.deferred`): MySQL.
    */
   readonly sortOverflow?: () => unknown;
+  /**
+   * The errors of the database, as `@leyyo/sql` gives them, for a creation that lost to another
+   * session's (`SqlDialect.isCreateRace`); none where the database checks and creates in one step.
+   */
+  readonly createRaces?: readonly (() => unknown)[];
   /** Forgets the databases of `@leyyo/sql` after each test: `sqls.$testReset()`. */
   readonly resetDatabases: () => void;
 }
@@ -315,6 +320,60 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       failures = [overflow];
       await items.find({ orderBy: [{ path: 'rank', direction: 'desc' }], limit: 5 });
       assert.ok((sent.splice(0)[1] ?? '').endsWith(', s.k DESC LIMIT 5'));
+    });
+
+    test('[record-t95] a table or an index whose creation lost to another session, or was stopped as a deadlock, is created again by the same statement, 5 times at most; any other error is thrown after one', async () => {
+      const sent: string[] = [];
+      let failures: unknown[] = [];
+      const database = {
+        isConnected: true,
+        connectionScope: 'process',
+        connect: (): Promise<void> => Promise.resolve(),
+        native: { function: (): void => undefined },
+        mapError: (e: unknown): unknown => e,
+        execute(sql: string): Promise<{ rows: readonly never[]; affected: number }> {
+          sent.push(sql);
+          const [failure] = failures.splice(0, 1);
+          return failure === undefined
+            ? Promise.resolve({ rows: [], affected: 0 })
+            : // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the error of a driver, as the target gives it
+              Promise.reject(failure);
+        },
+      };
+      const store = create('race').attach();
+      Object.defineProperty(store, 'connection', { get: () => database });
+      await store.connect();
+      const items = store.collection('items');
+      const creations = [
+        () => items.ensureCollection(),
+        () => items.ensureIndex({ name: 'ix_items_state', fields: ['state', 'n'] }),
+      ];
+      const races = [
+        ...(target.createRaces ?? []),
+        // What the store makes of the database's deadlock error (record-t93).
+        () => new StoreAbortedError({ connection: 'race', op: 'ensure' }),
+      ];
+      for (const creation of creations) {
+        await creation();
+        const plain = sent.splice(0);
+        const [first = ''] = plain;
+        for (const race of races) {
+          failures = [race()];
+          await creation();
+          // The statement that lost goes again as it was, then the rest as always.
+          assert.deepEqual(sent.splice(0), [first, ...plain]);
+          failures = Array.from({ length: 6 }, race);
+          await assert.rejects(creation);
+          assert.deepEqual(
+            sent.splice(0),
+            Array.from({ length: 5 }, () => first),
+          );
+        }
+        failures = [new Error('other')];
+        await assert.rejects(creation);
+        assert.deepEqual(sent.splice(0), [first]);
+        failures = [];
+      }
     });
 
     test('[record-t89] a read whose sort failed is remembered by its shape: its next reads go in two steps at once, the plain statement is tried again after 64 of them, and an index made on the table forgets it', async () => {

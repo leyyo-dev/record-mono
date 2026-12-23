@@ -83,9 +83,8 @@ export interface StoreAfter {
  * What `find` reads: conditions joined with AND (`StoreOr` for OR), the order and the window.
  *
  * An ordered query is read in a total order: with an `orderBy`, with a `limit` or an `offset` or
- * without, the key of the record is the last order term in every store (ascending, in the
- * store's own order of keys; Firestore's own sort ends with it in the direction of the last
- * `orderBy` term). So records with equal order values come in one order, and the pages of one
+ * without, the key of the record is the last order term in every store, in the direction of the
+ * last `orderBy` term (`storeMatcher.keyDirection`) and in the store's own order of keys. So records with equal order values come in one order, and the pages of one
  * ordered query never skip or repeat a record that did not change between them. The key is no path of the value: an `orderBy` cannot name it
  * and needs no field that stands for it. Without an `orderBy` a query promises no order, so its
  * pages by `offset` may skip and repeat records; no sort is added to it.
@@ -97,7 +96,7 @@ export interface StoreQuery {
   readonly offset?: number;
   /**
    * A keyset page: only the records strictly after this place in the total order of the query (the
-   * `orderBy` terms in their directions, then the key ascending, as the store sorts them), so a
+   * `orderBy` terms in their directions, then the key in the direction of the last one), so a
    * loop that hands each page the place of its last record reads every record that stays once,
    * whatever is written or removed in between; a record that leaves an earlier page moves nothing.
    * Only with an `orderBy`, and never with an `offset`. The SQL and memory stores read from the

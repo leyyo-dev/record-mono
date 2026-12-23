@@ -38,6 +38,9 @@ const KEY_SUFFIXES = ['r', 'n', 't'] as const;
 // The comparison of each operator that the keys of a path answer.
 const KEYED: Readonly<Record<string, string>> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
 
+// An object, an index, a column of the name exists already.
+const TAKEN: readonly unknown[] = [2714, 1913, 2705];
+
 /** A scope of `any`: the joins its paths need, by path. */
 type Scope = Map<string, string>;
 
@@ -520,6 +523,22 @@ class MssqlDialect extends SqlDialect {
 
   isPrimaryKey(constraint: string): boolean {
     return constraint.startsWith('PK_');
+  }
+
+  /**
+   * `IF ... IS NULL CREATE` is two steps, and the check locks nothing: errors 2714 (a table), 1913
+   * (an index) and 2705 (a computed column) say another session was faster. A schema fails with
+   * 2759 and a constraint with 1750, whose reason (2714) mssql keeps in `precedingErrors`.
+   */
+  override isCreateRace(error: BaseError): boolean {
+    return error.$causes.some((cause) => {
+      const { number, precedingErrors } = cause as { number?: unknown; precedingErrors?: unknown };
+      const before = Array.isArray(precedingErrors) ? (precedingErrors as unknown[]) : [];
+      return (
+        TAKEN.includes(number) ||
+        before.some((e) => TAKEN.includes((e as { number?: unknown } | undefined)?.number))
+      );
+    });
   }
 
   /**

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-couchdb",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Record stores of @leyyo/record on Apache CouchDB, over @leyyo/document-couchdb",
   "keywords": [
     "leyyo",
@@ -57,14 +57,14 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/document": "^2.0.47",
+    "@leyyo/document": "^2.0.48",
     "@leyyo/document-couchdb": "^2.0.0",
     "@leyyo/record": "^0.1.0",
     "@leyyo/record-document": "^0.1.0"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/document": "^2.0.47",
+    "@leyyo/document": "^2.0.48",
     "@leyyo/document-couchdb": "^2.0.0",
     "@leyyo/record": "*",
     "@leyyo/record-document": "*",

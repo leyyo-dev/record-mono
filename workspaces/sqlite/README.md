@@ -72,6 +72,9 @@ SqliteRecordStore.create().database('main').attach(); // the record store `main`
   `LIKE` is not); a `/.../` expression runs in the process through the function `leyyo_matches`
   that the store registers on its connection, on the linear engine of `storeCheck.test` for what
   a caller may send.
+- Several processes on one file (pods that start together) need SQLite's busy timeout,
+  `SqlSqlite.create('main').native({ timeout: 5000 })`: without it a statement that meets another
+  process's write fails at once with `SqlTimeoutError` ("database is locked").
 - One connection runs one statement at a time. A transaction holds it, and so the database of
   the process, until it ends: other statements wait (at most `acquireTimeoutMs` of
   `@leyyo/sql-sqlite`), reads need no row locks, and a statement that the work of a transaction
