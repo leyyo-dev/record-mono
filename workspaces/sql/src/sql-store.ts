@@ -3,6 +3,7 @@ import { BaseError, DeveloperError, type ErrorParams } from '@leyyo/core';
 import {
   RecordStoreSetup,
   PooledRecordStore,
+  StoreAbortedError,
   StoreChangedError,
   StoreCollection,
   StoreExistsError,
@@ -29,7 +30,13 @@ import {
   storePatcher,
 } from '@leyyo/record';
 import type { SqlBase } from '@leyyo/sql';
-import { SqlAuthenticationError, SqlDuplicateError, SqlUnavailableError, sqls } from '@leyyo/sql';
+import {
+  SqlAuthenticationError,
+  SqlDeadlockError,
+  SqlDuplicateError,
+  SqlUnavailableError,
+  sqls,
+} from '@leyyo/sql';
 import { DeferredReads } from './deferred-reads.ts';
 import type { SqlAfterPart } from './sql-builder.ts';
 import type { SqlDialect } from './sql-dialect.ts';
@@ -277,8 +284,10 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
   }
 
   /**
-   * The entity error of a database error: a taken key or unique index value, or an unreachable
-   * database. A failed integrity rule (`SqlIntegrityError`: not null, foreign key, check) passes
+   * The entity error of a database error: a taken key or unique index value, a statement or a
+   * transaction the database stopped for another one (`SqlDeadlockError`: a deadlock, a
+   * serialization failure; `StoreAbortedError`), or an unreachable database. The database's error
+   * is the cause. A failed integrity rule (`SqlIntegrityError`: not null, foreign key, check) passes
    * through as it is: it is no clash with another record.
    */
   mapError(e: unknown, params: ErrorParams): unknown {
@@ -295,6 +304,9 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
           ? constraint
           : undefined;
       return StoreExistsError.from(error, index === undefined ? own : { ...own, index });
+    }
+    if (error instanceof SqlDeadlockError) {
+      return StoreAbortedError.from(error, own);
     }
     if (error instanceof SqlUnavailableError || error instanceof SqlAuthenticationError) {
       return StoreUnavailableError.from(error, own);

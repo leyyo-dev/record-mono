@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, DeveloperError } from '@leyyo/core';
+import { config, ConflictError, DeveloperError } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { documents } from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
-import { recordStores, type StoreDurability, type StoreRecordCapabilities } from '@leyyo/record';
+import {
+  recordStores,
+  StoreAbortedError,
+  type StoreDurability,
+  type StoreRecordCapabilities,
+} from '@leyyo/record';
 import { MemoryRecordStore, MemoryStoreSetup } from '@leyyo/record/testing';
 import { DocumentRecordStore, DocumentRecordStoreSetup } from '@leyyo/record-document';
 import type { DocumentRecordStoreOptions } from '@leyyo/record-document';
@@ -16,7 +21,6 @@ import { OracleRecordStore } from '@leyyo/record-oracle';
 import { PostgresRecordStore } from '@leyyo/record-postgres';
 import { RecordCollection, RecordConflictError, RecordsConfig } from '@leyyo/record';
 import { recordCollectionSuite } from '@leyyo/record-testing';
-import { SqlDeadlockError } from '@leyyo/sql';
 
 /** The adapter on the memory document store, as the database adapters are on theirs. */
 class MemoryDocumentAdapter extends DocumentRecordStore<DocumentMemory> {
@@ -135,8 +139,8 @@ describe('definitions', () => {
     await open();
     const records = RecordCollection.define<{ n: number }>({ namespace: 'locked', name: 'jobs' });
     const collection = records.collection;
-    const deadlock = (): SqlDeadlockError =>
-      new SqlDeadlockError({ connection: 'main', op: 'insert' });
+    const deadlock = (): StoreAbortedError =>
+      new StoreAbortedError({ connection: 'main', driver: 'memory', collection: 'jobs' });
     const insert = collection.insert.bind(collection);
     const inserts = vi
       .spyOn(collection, 'insert')
@@ -163,10 +167,14 @@ describe('definitions', () => {
     await records.remove('a', updated.revision);
     assert.equal(removes.mock.calls.length, 2);
     assert.equal(await records.get('a'), undefined);
+    // Another conflict of a driver is no abort: it comes out at once.
+    inserts.mockImplementationOnce(() => Promise.reject(new ConflictError({ key: 'b' })));
+    await assert.rejects(records.insertIfAbsent('b', { n: 1 }), ConflictError);
+    assert.equal(inserts.mock.calls.length, 3);
     // Three deadlocks in a row: the last one is thrown.
     inserts.mockImplementation(() => Promise.reject(deadlock()));
-    await assert.rejects(records.insertIfAbsent('b', { n: 1 }), SqlDeadlockError);
-    assert.equal(inserts.mock.calls.length, 5);
+    await assert.rejects(records.insertIfAbsent('b', { n: 1 }), StoreAbortedError);
+    assert.equal(inserts.mock.calls.length, 6);
   });
 
   test('[entity-t702] names are snake_case and fit 63 characters with the prefix, else a developer error at definition', () => {

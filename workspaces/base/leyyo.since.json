@@ -5,6 +5,7 @@
   "leyyo.record.RecordConnectionScope#request": "2.0.0",
   "leyyo.record.RecordsConfig": "2.0.0",
   "leyyo.record.RecordsConfig.tablePrefix": "2.0.0",
+  "leyyo.record.StoreAbortedError": "2.0.0",
   "leyyo.record.StoreCapabilityMode": "2.0.0",
   "leyyo.record.StoreCapabilityMode#fallback": "2.0.0",
   "leyyo.record.StoreCapabilityMode#native": "2.0.0",

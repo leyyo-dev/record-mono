@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.20 (2026-12-24)
+
+a store's own abort is StoreAbortedError, mapped in the SQL and document bases (common-2070)
+
 ## 0.1.19 (2026-12-24)
 
 a descending page reads the index backward and has its keyset bound; a store that ignores after is refused; MySQL remembers a read whose sort failed (record-60)

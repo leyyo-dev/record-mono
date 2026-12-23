@@ -41,6 +41,8 @@ const create: RecordStoreSuiteFactory = async (name) => {
   await collection.ensureCollection();
   return {
     collection,
+    // A read in a transaction is SELECT ... FOR UPDATE: two that cross deadlock.
+    isLocking: true,
     dispose: async () => {
       await database.execute(`DROP DATABASE IF EXISTS ${name}`);
       await database.close();

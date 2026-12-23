@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { config, ConflictError, DeveloperError, developerWarnings, schemaSteps } from '@leyyo/core';
+import { config, DeveloperError, developerWarnings, schemaSteps } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import {
   RECORD_DEFAULT_NAME,
   recordStores,
   STORE_MAX_CLAIM,
+  StoreAbortedError,
   StoreChangedError,
   StoreExistsError,
   StoreMissingError,
@@ -1054,18 +1055,11 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
 
   /**
    * Whether the database stopped a write against another one at once and rolled it back, so it
-   * may run again: a conflict that is not one of the store's own (a taken key, a moved or missing
-   * revision), such as `SqlDeadlockError` of `@leyyo/sql` (MySQL stops one of two inserts of one
-   * key so).
+   * may run again (`StoreAbortedError`: MySQL stops one of two inserts of one key so). A conflict
+   * of the store's own (a taken key, a moved or missing revision) is none.
    */
   private _isRace(e: unknown): boolean {
-    return (
-      e instanceof ConflictError &&
-      !(e instanceof StoreExistsError) &&
-      !(e instanceof StoreChangedError) &&
-      !(e instanceof StoreMissingError) &&
-      !(e instanceof RecordConflictError)
-    );
+    return e instanceof StoreAbortedError;
   }
 
   private _offset(offset: number | undefined): void {

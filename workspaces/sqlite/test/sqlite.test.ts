@@ -1,4 +1,4 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { recordStores, StoreExistsError } from '@leyyo/record';
@@ -9,7 +9,7 @@ import {
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
 import { SqliteRecordStore } from '@leyyo/record-sqlite';
-import { sqls } from '@leyyo/sql';
+import { SqlDeadlockError, sqls } from '@leyyo/sql';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { testKit } from '@leyyo/test';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
@@ -35,6 +35,20 @@ const create: RecordStoreSuiteFactory = async (name) => {
     dispose: () => sqls.get(`${name.replaceAll('_', '-')}-db`).close(),
     // The one connection runs a transaction alone: nobody else writes meanwhile.
     isSerialized: true,
+    // SQLite has no deadlock of its own: the driver's error stands in for the database's.
+    abort: async (write) => {
+      const database = store.native;
+      const stopped = vi
+        .spyOn(database, 'execute')
+        .mockRejectedValueOnce(
+          new SqlDeadlockError({ connection: database.name, driver: database.tech, op: 'execute' }),
+        );
+      try {
+        return await write();
+      } finally {
+        stopped.mockRestore();
+      }
+    },
   };
 };
 

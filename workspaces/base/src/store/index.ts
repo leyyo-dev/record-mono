@@ -11,6 +11,7 @@ export {
   type StoreValue,
   type StoreWriteOptions,
 } from './collection.ts';
+export { StoreAbortedError } from './errors/store-aborted.error.ts';
 export { StoreChangedError } from './errors/store-changed.error.ts';
 export { StoreExistsError } from './errors/store-exists.error.ts';
 export { StoreFailedError } from './errors/store-failed.error.ts';

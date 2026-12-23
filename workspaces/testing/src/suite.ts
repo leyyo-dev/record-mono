@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
 import { DeveloperError } from '@leyyo/core';
 import {
+  StoreAbortedError,
   StoreChangedError,
   StoreExistsError,
   StoreMissingError,
@@ -11,6 +12,7 @@ import {
   type StoreAfter,
   type StoreCollection,
   type StoreOrder,
+  type StoreTransaction,
   type StoreWhere,
 } from '@leyyo/record';
 
@@ -26,6 +28,19 @@ export interface RecordStoreSuiteTarget {
    * connection): nobody else writes while it runs, so the test of writes made meanwhile is skipped.
    */
   readonly isSerialized?: boolean;
+  /**
+   * Runs the write while the store's driver is made to stop it as its database's abort does (a
+   * deadlock, an aborted transaction: the driver's own error, faked at the driver); resolves or
+   * rejects as the write does. Left out by a store whose driver cannot be brought to it; the
+   * suite then skips the test of the abort.
+   */
+  readonly abort?: <T>(write: () => Promise<T>) => Promise<T>;
+  /**
+   * Whether a read in a transaction locks its record until the transaction ends
+   * (`SELECT ... FOR UPDATE`): two transactions that read two records in the opposite order wait
+   * for each other, and the database stops one of them. The suite then provokes that deadlock.
+   */
+  readonly isLocking?: boolean;
 }
 
 /** Opens the store and gives an empty collection whose name is unique per call. */
@@ -953,6 +968,82 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       await assert.rejects(col.find({ limit: -1 }), DeveloperError);
       await assert.rejects(col.increment('c', { delta: 0 }), DeveloperError);
     });
+
+    test(`[record-t93] a write the driver stops as an abort is a StoreAbortedError with the driver's error as cause; nothing is written and the same write passes when tried again`, async (ctx) => {
+      const abort = target?.abort;
+      if (abort === undefined) {
+        ctx.skip();
+        return;
+      }
+      const error: unknown = await abort(() => col.insert('ab1', { v: 1 })).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.ok(error instanceof StoreAbortedError);
+      // A conflict (409), never a moved CAS: the caller needs no new read.
+      assert.equal(error.params['$status'], 409);
+      assert.ok(!(error instanceof StoreChangedError));
+      // The store and the collection are named (a document store by its own name).
+      assert.equal(typeof error.params['connection'], 'string');
+      assert.equal(error.params['driver'], col.store.tech);
+      assert.equal(error.params['collection'], col.name);
+      assert.equal(error.$causes.length > 0, true);
+      assert.equal(await col.exists('ab1'), false);
+      await col.insert('ab1', { v: 1 });
+      assert.equal(await col.exists('ab1'), true);
+    });
+
+    test(`[record-t94] one of two transactions that wait for each other is stopped with StoreAbortedError and writes nothing; the other one commits`, async (ctx) => {
+      if (target?.isLocking !== true || !col.store.capabilities.hasTransactions) {
+        ctx.skip();
+        return;
+      }
+      await col.insert('dl-left', { v: 0 });
+      await col.insert('dl-right', { v: 0 });
+      // No wait decides the order: each takes its second lock only once both hold their first.
+      let arrived = 0;
+      let open: () => void = () => undefined;
+      const both = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const locking =
+        (one: string, other: string, written: string) =>
+        async (tx: StoreTransaction): Promise<string> => {
+          await tx.insert(col, written, { v: 1 });
+          await tx.get(col, one);
+          if (++arrived >= 2) {
+            open();
+          }
+          await both;
+          await tx.get(col, other);
+          return written;
+        };
+      const results = await Promise.allSettled([
+        col.store.transaction(locking('dl-left', 'dl-right', 'dl-a')),
+        col.store.transaction(locking('dl-right', 'dl-left', 'dl-b')),
+      ]);
+      const stopped = results.filter((r) => r.status === 'rejected');
+      const landed = results.filter((r) => r.status === 'fulfilled');
+      assert.equal(stopped.length, 1);
+      assert.equal(landed.length, 1);
+      const error: unknown = stopped[0]?.reason;
+      assert.ok(error instanceof StoreAbortedError);
+      assert.equal(typeof error.params['connection'], 'string');
+      assert.equal(error.params['driver'], col.store.tech);
+      assert.equal(error.$causes.length > 0, true);
+      // The stopped transaction wrote nothing; the same work passes when it runs again.
+      const kept = landed[0]?.value;
+      const lost = kept === 'dl-a' ? 'dl-b' : 'dl-a';
+      assert.equal(await col.exists(kept ?? ''), true);
+      assert.equal(await col.exists(lost), false);
+      arrived = 2;
+      const again =
+        lost === 'dl-a'
+          ? locking('dl-left', 'dl-right', 'dl-a')
+          : locking('dl-right', 'dl-left', 'dl-b');
+      assert.equal(await col.store.transaction(again), lost);
+      assert.equal(await col.exists(lost), true);
+    }, 60_000);
 
     test(`[entity-t112] answers a ping while connected`, async () => {
       await assert.doesNotReject(col.store.ping());

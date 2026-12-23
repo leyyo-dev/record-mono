@@ -423,6 +423,45 @@ using PRIMARY`. The conditions, the keyset condition and the parameters are thos
     the links in the process, for this defect; it may read every upload in ordered pages now.
     `ANALYZE TABLE` would spare MySQL the failed try on a new table; the store runs none.
 
+- The store's abort, `StoreAbortedError` (decided 2026-12-24, common-2070; decided by proposal, by
+  the session that works the todo, not by the user yet). The database stopped the call for
+  another write or transaction, nothing of the call was written, the same call may be tried
+  again. Until now such an error came out as its driver made it (`SqlDeadlockError`,
+  `DocumentConflictError`), and `@leyyo/entity`, which has no database dependency, told it by the
+  name of its class.
+  - A `ConflictError` (409) like `StoreChangedError` and `StoreExistsError`, named like them
+    (`Store` + what happened); the driver's error is the cause (`StoreAbortedError.from`).
+  - Mapped where the stores map errors, and nowhere else: `SqlRecordStore.mapError`
+    (`SqlDeadlockError`; so for `@leyyo/record-postgres`, `-mysql`, `-mssql`, `-oracle`,
+    `-sqlite`, none of which maps on its own) and `DocumentErrors.map` (`DocumentConflictError`;
+    so for `@leyyo/record-mongodb`, `-couchbase`, `-firestore`, `-dynamodb`, `-cosmos`,
+    `-couchdb`). The params stay as each place gives them: `connection`, `driver` and the call's
+    (`collection`, `key`, `op`) on SQL; the call's and then the document error's on a document
+    store, whose own win.
+  - "Nothing was written" holds because a SQL statement runs alone or in a transaction the store
+    rolls back (`stepTransaction`), also for MySQL's lock wait timeout (1205), which by itself
+    rolls back only the statement; a document store answers `DocumentConflictError` for one
+    document or for a transaction it cancelled. One case writes something: DynamoDB's index fill
+    (`ensureIndex`) stopped by an item that keeps changing leaves the copies it made; the step is
+    idempotent and runs again from the start.
+  - MongoDB is not the same thing today. What it reports as "the record changed in the
+    transaction" is a CAS the driver checks itself (`DocumentChangedError`, `StoreChangedError`):
+    the record moved, the same call fails again, the caller reads first. The server's own write
+    conflict (code 112, `TransientTransactionError`) never comes out: the driver's
+    `withTransaction` runs the work again by itself; one that outlived it would be an unmapped
+    `MongoServerError` (`StoreFailedError`). Mapping that one to `DocumentConflictError` belongs
+    to `@leyyo/document-mongodb` (leyyo/document-mono), and it would then be a
+    `StoreAbortedError` here with no change. Couchbase is the same (its transactions library
+    runs again; a CAS is `StoreChangedError`).
+  - `RecordCollection` tries again on `StoreAbortedError` only (`_isRace`); before, on every
+    conflict that was not one of the store's own.
+  - Tests: record-t93 (a driver's fake through `abort` of the suite's target: SQLite and the
+    memory document store), record-t94 (a real deadlock through `isLocking`: PostgreSQL 16 after
+    its deadlock timeout, MySQL 8.4 at once), entity-t744.
+  - Left: `isLocking` is set for PostgreSQL and MySQL only; SQL Server and Oracle lock a read in
+    a transaction too and were not run. Firestore, DynamoDB, Cosmos DB and CouchDB have no fake
+    and no provoked abort; their mapping is the shared one of the memory document store.
+
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`. Every test name starts with its

@@ -2,7 +2,12 @@ import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { container, DeveloperError, token } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { DocumentRegexLimitError, documents, type DocumentBase } from '@leyyo/document';
+import {
+  DocumentConflictError,
+  DocumentRegexLimitError,
+  documents,
+  type DocumentBase,
+} from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
 import { recordStores, StoreRegexLimitError, StoreUnavailableError } from '@leyyo/record';
 import { recordStoreSuite, recordStoreUniqueSuite } from '@leyyo/record-testing';
@@ -34,7 +39,25 @@ describe('on a memory document store', () => {
     const store = DocumentMemory.create(`${prefix}-doc`).configure({}).attach();
     const adapter = MemoryAdapter.create(prefix).store(store).attach();
     await adapter.connect();
-    return { collection: adapter.collection(name) };
+    return {
+      collection: adapter.collection(name),
+      // The memory document store stops nothing: its driver's error stands in for a database's.
+      abort: async <T>(write: () => Promise<T>): Promise<T> => {
+        const proto = Object.getPrototypeOf(store.collection(name)) as {
+          insert(key: string, value: unknown): Promise<string | undefined>;
+        };
+        const stopped = vi
+          .spyOn(proto, 'insert')
+          .mockRejectedValueOnce(
+            new DocumentConflictError({ connection: store.name, driver: store.tech, op: 'insert' }),
+          );
+        try {
+          return await write();
+        } finally {
+          stopped.mockRestore();
+        }
+      },
+    };
   };
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);

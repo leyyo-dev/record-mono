@@ -71,7 +71,9 @@ database, not this package:
 - Writes are guarded by the `cas` column; upserts, patches and counters read the row locked in a
   transaction. Each adapter runs transactions on one connection of its driver. The errors of the
   database (its statements, BEGIN, COMMIT) come out as errors of `@leyyo/record`; an error of the
-  work's own comes out as it was thrown (`SqlRecordStore.transact`). PostgreSQL answers a COMMIT
+  work's own comes out as it was thrown (`SqlRecordStore.transact`). A deadlock or a
+  serialization failure (`SqlDeadlockError`) comes out as `StoreAbortedError`, the database's
+  error as its cause: the transaction was rolled back and may run again (record-t94). PostgreSQL answers a COMMIT
   of a failed transaction with ROLLBACK: that is a `SqlDatabaseError`, never a success (entity-t495).
 - `matches` runs a `*` `?` pattern as `LIKE`, the wildcards of `LIKE` in it escaped per dialect;
   only a regular expression (`/.../`) goes to the database's regular expressions.

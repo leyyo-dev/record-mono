@@ -251,10 +251,22 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
   `expire({ field })` removes by an indexed time field that is no TTL, so those records never read
   as missing before the purge (entity-t742).
 - **Races of the database.** A write the database stops against another one at once and rolls back
-  (`SqlDeadlockError` of `@leyyo/sql`; MySQL stops one of two inserts of one key so) runs again:
+  (`StoreAbortedError`; MySQL stops one of two inserts of one key so) runs again:
   `insertIfAbsent` reads again, `update` and `remove` write again, up to 3 times in all; a stale
   revision stays a `RecordConflictError` (entity-t744). A feature store needs no retry of its own
   for them.
+- **The store's abort.** `StoreAbortedError` (409) is the one error of every store for "the
+  database stopped this call for another write or transaction, nothing of it was written, the
+  same call may be tried again": a deadlock or a serialization failure of a SQL database
+  (`SqlDeadlockError` of `@leyyo/sql`: PostgreSQL 40001 and 40P01, MySQL 1213 and 1205, SQL Server
+  1205 and 3960, Oracle ORA-00060 and ORA-08177) and an aborted or conflicting transaction of a
+  document store (`DocumentConflictError` of `@leyyo/document`: Firestore ABORTED, a cancelled
+  DynamoDB transaction, Cosmos DB 449, a CouchDB 409 that is no revision of the caller). The
+  driver's error is its cause; its params name the store (`connection`, `driver`) and, for a call
+  of a collection, `collection` and `key`. It is not `StoreChangedError`: that one says the record
+  moved (a CAS, also the one MongoDB or Couchbase checks inside a transaction), so the caller reads
+  again before it writes; an abort says nothing about the record. A caller that owns the whole
+  transaction tries it again as a whole; nothing here does that for it (record-t93, record-t94).
 
 - **Read, change, write.** `modify(key, (v) => ({ count: (v?.count ?? 0) + 1 }))` is a counter,
   a set, any step that changes a record from its last value: it writes under the revision it

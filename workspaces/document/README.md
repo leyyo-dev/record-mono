@@ -46,7 +46,8 @@ the adapter of their database, not this package:
 | DynamoDB  | `@leyyo/record-dynamodb`  | `@leyyo/document-dynamodb`  |
 
 - Every call goes to the document store, whose queries, transactions and indexes mean the same; its
-  errors come out as the errors of `@leyyo/record` (`StoreExistsError`, `StoreChangedError`, ...).
+  errors come out as the errors of `@leyyo/record` (`StoreExistsError`, `StoreChangedError`, ...;
+  `DocumentConflictError`, a call stopped for another write or transaction, as `StoreAbortedError`).
   An adapter whose database answers the limit of a regular expression with a general error
   overrides `isRegexLimit(error)`, so it comes out as `StoreRegexLimitError` (Cosmos DB).
 - `.store(...)` takes the document store by its name, a DI token or itself; `main` when left out.

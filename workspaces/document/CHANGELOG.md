@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-24)
+
+a store's own abort is StoreAbortedError, mapped in the SQL and document bases (common-2070)
+
 ## 0.1.4 (2026-12-23)
 
 MySQL: an ordered find of big records is resent in two steps on a sort overflow; document stores seek by after natively (record-60)

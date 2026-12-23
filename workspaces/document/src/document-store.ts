@@ -2,6 +2,7 @@ import { BaseError, DeveloperError, type ErrorParams } from '@leyyo/core';
 import type { DocumentCollection, DocumentBase } from '@leyyo/document';
 import {
   DocumentChangedError,
+  DocumentConflictError,
   DocumentExistsError,
   DocumentMissingError,
   DocumentRegexLimitError,
@@ -12,6 +13,7 @@ import {
 import {
   RecordStoreSetup,
   PooledRecordStore,
+  StoreAbortedError,
   StoreChangedError,
   StoreCollection,
   StoreExistsError,
@@ -173,6 +175,10 @@ class DocumentErrors {
     }
     if (e instanceof DocumentChangedError) {
       return StoreChangedError.from(e, own);
+    }
+    if (e instanceof DocumentConflictError) {
+      // Stopped for another write or transaction, no CAS of the caller: the same call may run again.
+      return StoreAbortedError.from(e, own);
     }
     if (e instanceof DocumentMissingError) {
       return StoreMissingError.from(e, own);

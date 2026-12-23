@@ -10,6 +10,7 @@
   },
   "leyyo.record.error": {
     "StoreExistsError": "Record {{key}} already exists in {{collection}}",
+    "StoreAbortedError": "Record store {{connection}} stopped the call for another write or transaction; it may be tried again",
     "StoreChangedError": "Record {{key}} in {{collection}} changed since it was read",
     "StoreMissingError": "Record {{key}} does not exist in {{collection}}",
     "StoreUnavailableError": "Record store {{connection}} is unavailable ({{op}})",

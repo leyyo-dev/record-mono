@@ -124,7 +124,8 @@ const MAX_KEY_BYTES = 250;
  * A collection (a table) of a record store. Adapters extend it and implement the protected
  * methods, answering every query themselves; the public methods check keys, values and queries and
  * turn unknown failures into `StoreFailedError`. Adapters throw `StoreExistsError`,
- * `StoreChangedError`, `StoreMissingError` and `StoreUnavailableError` themselves.
+ * `StoreChangedError`, `StoreMissingError`, `StoreAbortedError` and `StoreUnavailableError`
+ * themselves.
  */
 export abstract class StoreCollection<N = unknown> {
   /** The name of the collection in its store; snake_case. */
