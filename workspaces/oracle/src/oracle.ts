@@ -6,6 +6,7 @@ import {
   SqlRecordStore,
   SqlRecordStoreSetup,
   type SqlRecordStoreOptions,
+  type SqlSeekOp,
   type SqlSelectNode,
   type SqlSession,
   sqlText,
@@ -14,8 +15,20 @@ import { SqlOracle } from '@leyyo/sql-oracle';
 
 // The `type()` of numbers: parsed JSON numbers, and the binary ones of OSON.
 const NUMBER_TYPES = `('number', 'double', 'float')`;
-// Splits the sort keys of one path, so each gets the direction.
-const ORDER_SEPARATOR = '\u0000';
+// The rank of each JSON type in the keys of a path, negative: the order of the types, turned
+// around (`OracleBuilder.keys`).
+const RANK = {
+  null: -1,
+  false: -2,
+  true: -3,
+  number: -4,
+  string: -5,
+  array: -6,
+  object: -7,
+} as const;
+// The longest string a seek compares by the text key, in bytes: below the text of the key itself,
+// so a cut key is never compared with a whole value.
+const SEEK_BYTES = 900;
 // Before every string, so Oracle's empty string (NULL) still compares and sorts as one.
 const MARK = `'"'`;
 // The longest text of a key of an index, per field.
@@ -124,19 +137,57 @@ class OracleBuilder extends SqlBuilder {
     return `CASE WHEN ${this._type(at)} IS NOT NULL THEN ${this._json(at, 'VARCHAR2(4000)')} END`;
   }
 
-  /** Missing, null, false, true, numbers, strings, arrays, objects; then the value. */
-  orderKey(path: string): string {
-    const at = this._at(this.path(path));
-    const t = this._type(at);
-    const v = this._text(at);
-    const rank =
-      `CASE WHEN ${t} IS NULL THEN 0 WHEN ${t} = 'null' THEN 1 ` +
-      `WHEN ${t} = 'boolean' AND ${v} = 'false' THEN 2 WHEN ${t} = 'boolean' THEN 3 ` +
-      `WHEN ${t} IN ${NUMBER_TYPES} THEN 4 WHEN ${t} = 'string' THEN 5 WHEN ${t} = 'array' THEN 6 ` +
-      'ELSE 7 END';
-    const number = `CASE WHEN ${t} IN ${NUMBER_TYPES} THEN ${this._number(at)} END`;
-    const text = `CASE WHEN ${t} = 'string' THEN ${MARK} || ${v} END`;
-    return [rank, number, text].join(ORDER_SEPARATOR);
+  /**
+   * The rank of the JSON type, negative (NULL when missing; -1 null, -2 false, -3 true, -4
+   * numbers, -5 strings, -6 arrays, -7 objects), the number (0 for another type) and the text (a
+   * string behind its mark, cut to the 1000 bytes an index key takes; the JSON text of a list or
+   * an object; the mark alone for the rest); the three are NULL when the path is missing, so a
+   * unique index leaves such a record out. The rank is negative because Oracle sorts NULL last in
+   * an ascending index and has no `NULLS FIRST` there: the rank descending puts a missing value
+   * first, in the order an index of `rank DESC` has (`order`).
+   */
+  keys(path: string): readonly string[] {
+    return this._keys(this._at(this.path(path)));
+  }
+
+  /**
+   * The keys in the order of an index `(rank DESC, number, text)`: ascending as it stands, missing
+   * first; descending the other way round. No `NULLS` word: the defaults are the index's own.
+   */
+  override order(path: string, direction: 'asc' | 'desc'): string {
+    const [rank = '', number = '', text = ''] = this.keys(path);
+    return direction === 'asc'
+      ? `${rank} DESC, ${number} ASC, ${text} ASC`
+      : `${rank} ASC, ${number} DESC, ${text} DESC`;
+  }
+
+  /**
+   * The keys of the path equal those of the value, or its number or text key is on the value's
+   * side of it; a string longer than a seek takes is sought by its rank alone. The exact
+   * condition after the seek completes it.
+   */
+  protected override seek(x: string, op: SqlSeekOp, value: StoreScalar | null): string | undefined {
+    const [rank = '', number = '', text = ''] = this._keys(this._at(x));
+    if (typeof value === 'number') {
+      const compare = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' }[op];
+      return `${rank} = ${String(RANK.number)} AND ${number} ${compare} ${this.numberValue(value)}`;
+    }
+    if (typeof value === 'string') {
+      const typed = `${rank} = ${String(RANK.string)} AND ${number} = 0`;
+      if (Buffer.byteLength(value) > SEEK_BYTES) {
+        return typed;
+      }
+      // A cut text is equal to, or on the same side as, the whole one.
+      const cut = { eq: '=', gt: '>=', gte: '>=', lt: '<=', lte: '<=' }[op];
+      return `${typed} AND ${text} ${cut} ${this.textValue(value)}`;
+    }
+    if (op !== 'eq') {
+      return undefined;
+    }
+    if (value === null) {
+      return `${rank} = ${String(RANK.null)}`;
+    }
+    return `${rank} = ${String(value ? RANK.true : RANK.false)}`;
   }
 
   /** Oracle (before 23ai) has no boolean values, so no `CASE` yields a condition: a guard is an AND. */
@@ -253,14 +304,27 @@ class OracleBuilder extends SqlBuilder {
     return `${this.textOf(x)} LIKE ${this.textValue(pattern)} ESCAPE '\\'`;
   }
 
-  /**
-   * The key of a field in an index: its type and its JSON text (so `1` and `"1"` differ), NULL
-   * when it is missing.
-   */
-  indexKey(path: string): { readonly key: string; readonly isPresent: string } {
-    const at = this._at(this.path(path));
+  /** Whether the path is there, for the keys of an index that leaves other records out. */
+  isPresent(path: string): string {
+    return `${this._type(this._at(this.path(path)))} IS NOT NULL`;
+  }
+
+  /** The keys of the value at a path (`keys`). */
+  private _keys(at: At): readonly string[] {
     const t = this._type(at);
-    return { key: `${t} || ':' || ${this._json(at, INDEX_TEXT)}`, isPresent: `${t} IS NOT NULL` };
+    const path = sqlText.jsonPath(at.segments);
+    const rank =
+      `CASE WHEN ${t} = 'null' THEN ${String(RANK.null)} ` +
+      `WHEN ${t} = 'boolean' AND ${this._text(at)} = 'false' THEN ${String(RANK.false)} ` +
+      `WHEN ${t} = 'boolean' THEN ${String(RANK.true)} WHEN ${t} IN ${NUMBER_TYPES} THEN ${String(RANK.number)} ` +
+      `WHEN ${t} = 'string' THEN ${String(RANK.string)} WHEN ${t} = 'array' THEN ${String(RANK.array)} ` +
+      `WHEN ${t} IS NOT NULL THEN ${String(RANK.object)} END`;
+    const number = `CASE WHEN ${t} IN ${NUMBER_TYPES} THEN ${this._number(at)} WHEN ${t} IS NOT NULL THEN 0 END`;
+    const text =
+      `CASE WHEN ${t} = 'string' THEN ${MARK} || JSON_VALUE(${at.root}, '${path}' RETURNING ${INDEX_TEXT} TRUNCATE) ` +
+      `WHEN ${t} IN ('array', 'object') THEN JSON_QUERY(${at.root}, '${path}' RETURNING ${INDEX_TEXT} TRUNCATE) ` +
+      `WHEN ${t} IS NOT NULL THEN ${MARK} END`;
+    return [rank, number, text];
   }
 
   protected override when(test: string, then: string): string {
@@ -364,13 +428,12 @@ class OracleDialect extends SqlDialect {
       .join(' ');
   }
 
-  /** Oracle sorts NULL last in ASC and first in DESC; turned around here. */
+  /**
+   * Oracle sorts NULL last in ASC and first in DESC; turned around here, for the keys and numbers
+   * of groups (the paths of a find are ordered by `OracleBuilder.order`).
+   */
   order(expression: string, direction: 'asc' | 'desc'): string {
-    const suffix = direction === 'asc' ? ' ASC NULLS FIRST' : ' DESC NULLS LAST';
-    return expression
-      .split(ORDER_SEPARATOR)
-      .map((e) => `${e}${suffix}`)
-      .join(', ');
+    return `${expression}${direction === 'asc' ? ' ASC NULLS FIRST' : ' DESC NULLS LAST'}`;
   }
 
   createTable(table: string, name: string): readonly string[] {
@@ -387,18 +450,29 @@ class OracleDialect extends SqlDialect {
   override schemaQuery(_table: string, name: string, schema: string | undefined): string {
     const owner = schema === undefined ? "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')" : `'${schema}'`;
     return (
-      `SELECT 'table' AS "kind", table_name AS "name" FROM all_tables WHERE owner = ${owner} ` +
-      `AND table_name = '${name}' UNION ALL SELECT 'index', index_name FROM all_indexes ` +
-      `WHERE table_owner = ${owner} AND table_name = '${name}'`
+      `SELECT 'table' AS "kind", table_name AS "name", TO_NUMBER(NULL) AS "detail" FROM all_tables ` +
+      `WHERE owner = ${owner} AND table_name = '${name}' UNION ALL SELECT 'index', i.index_name, ` +
+      '(SELECT COUNT(*) FROM all_ind_columns c WHERE c.index_owner = i.owner ' +
+      'AND c.index_name = i.index_name) FROM all_indexes i ' +
+      `WHERE i.table_owner = ${owner} AND i.table_name = '${name}'`
     );
   }
 
   /**
-   * A function-based index on the paths, unique when asked. The key of a record is NULL outside
-   * the conditions and when one of the fields is missing, so such records never conflict.
+   * A function-based index on the keys of the paths (`OracleBuilder.keys`), the rank descending
+   * where the index guards nothing (`OracleBuilder.order`), unique when asked.
+   * - An index that is not unique and has no conditions ends with the `key` column: Oracle keeps
+   *   no primary key in an index, and a paged find orders by `paths, key`. With it every record is
+   *   in the index, also one whose fields are all missing.
+   * - A unique index of one field holds the keys as they are, all ascending: they are NULL for a
+   *   missing field, and Oracle leaves a key of NULLs out, so such records never conflict. It
+   *   answers the conditions of the field, not an order by it (the rank is not descending).
+   * - A unique index of several fields, and an index with conditions (Oracle has no partial
+   *   index), make every key NULL outside the conditions and when one of the fields is missing.
+   *   The statements of the store write the plain keys, so they do not read such an index: it
+   *   only guards.
    */
   createIndex(table: string, index: StoreIndex): readonly string[] {
-    const sql = new OracleBuilder(this, '"value"', true);
     if (index.isList === true) {
       // A multivalue index over the string elements; JSON_EXISTS with a filter on them uses it.
       // The path is checked by `ensureIndex`.
@@ -413,20 +487,46 @@ class OracleDialect extends SqlDialect {
         ),
       ];
     }
-    const keys = index.fields.map((f) => sql.indexKey(f));
-    const tests = [
-      ...(index.where === undefined || index.where.length === 0 ? [] : [sql.where(index.where)]),
-      ...keys.map((k) => k.isPresent),
-    ];
-    const fields = keys
-      .map((k) => `(CASE WHEN ${tests.map((t) => `(${t})`).join(' AND ')} THEN ${k.key} END)`)
-      .join(', ');
     return [
       unlessExists(
-        `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX "${index.name}" ON ${table} (${fields})`,
+        `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX "${index.name}" ON ${table} (${this._indexColumns(index).join(', ')})`,
         EXISTING,
       ),
     ];
+  }
+
+  /** The columns of an index of paths, as `createIndex` writes them. */
+  private _indexColumns(index: StoreIndex): readonly string[] {
+    const sql = new OracleBuilder(this, '"value"', true);
+    const hasWhere = index.where !== undefined && index.where.length > 0;
+    const isGuard = hasWhere || (index.unique === true && index.fields.length > 1);
+    // A descending column is never NULL in the index (Oracle keeps it as `SYS_OP_DESCEND(...)`),
+    // so only an index that guards nothing has one.
+    const isOrdered = index.unique !== true && !isGuard;
+    const tests = isGuard
+      ? [
+          ...(hasWhere ? [sql.where(index.where ?? [])] : []),
+          ...index.fields.map((f) => sql.isPresent(f)),
+        ]
+          .map((t) => `(${t})`)
+          .join(' AND ')
+      : undefined;
+    const columns = index.fields.flatMap((f) =>
+      sql.keys(f).map((key, i) => {
+        const guarded = tests === undefined ? key : `CASE WHEN ${tests} THEN ${key} END`;
+        return `(${guarded})${i === 0 && isOrdered ? ' DESC' : ''}`;
+      }),
+    );
+    return isOrdered ? [...columns, this.quote('key')] : columns;
+  }
+
+  /**
+   * A current index of paths has three columns per field, and the key where `createIndex` adds it
+   * (`all_ind_columns`); an older one had one column per field. The multivalue index of a list
+   * has not changed.
+   */
+  override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
+    return index.isList === true || Number(detail) === this._indexColumns(index).length;
   }
 
   isPrimaryKey(constraint: string): boolean {

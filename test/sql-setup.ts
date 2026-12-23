@@ -23,6 +23,11 @@ export interface SqlSetupTarget {
   readonly tables: readonly [string, string];
   /** The key as the last order term of a paged query: `d."key" ASC`. */
   readonly keyOrder: string;
+  /**
+   * Whether an index of paths ends with the key column: the databases that keep no primary key in
+   * an index (PostgreSQL, Oracle). The others end every index with it themselves.
+   */
+  readonly hasKeyInIndex: boolean;
   /** Whether the dialect has unique indexes. */
   readonly hasUniqueIndexes: boolean;
   /** Forgets the databases of `@leyyo/sql` after each test: `sqls.$testReset()`. */
@@ -172,6 +177,73 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       assert.match(order(), /^ ORDER BY a0 DESC[^,]*$/);
       await items.aggregate({ ...query, limit: 3, offset: 3 });
       assert.doesNotMatch(order(), /g0|g1/);
+    });
+
+    test('[record-t67] an index and the statements of a find write the same expressions of a path, from one place', async () => {
+      const { store, sent } = await recorded('keyed');
+      const items = store.collection('items');
+      const column = store.dialect.quote('value');
+      const paths = ['state', 'meta.n'] as const;
+      // The keys of a path as an index holds them, and as a statement over `d` writes them.
+      const indexed = (path: string): readonly string[] =>
+        store.dialect.builder(column, true).keys(path);
+      const queried = (path: string): readonly string[] =>
+        store.dialect.builder(`d.${column}`).keys(path);
+      await items.ensureIndex({ name: 'ix_items_state_n', fields: [...paths] });
+      const definition = sent.splice(0).join('\n');
+      await items.find({
+        where: [{ path: 'state', op: 'eq', values: ['x'] }],
+        orderBy: [{ path: 'meta.n', direction: 'asc' }],
+        limit: 5,
+      });
+      const [statement = ''] = sent.splice(0);
+      const where = statement.slice(statement.indexOf(' WHERE '), statement.indexOf(' ORDER BY '));
+      const order = statement.slice(statement.indexOf(' ORDER BY '));
+      for (const path of paths) {
+        assert.ok(indexed(path).length > 0, path);
+        // The same text, but for the record the statement reads it of.
+        assert.deepEqual(
+          queried(path),
+          indexed(path).map((k) => k.split(column).join(`d.${column}`)),
+        );
+        for (const key of indexed(path)) {
+          assert.ok(definition.includes(key), `${path}: ${key}\n${definition}`);
+        }
+      }
+      // The equality compares every key of its path, the order sorts by every key of its own.
+      for (const key of queried('state')) {
+        assert.ok(where.includes(key), `${key}\n${where}`);
+      }
+      for (const key of queried('meta.n')) {
+        assert.ok(order.includes(key), `${key}\n${order}`);
+      }
+      // A descending order sorts by the same keys.
+      await items.find({ orderBy: [{ path: 'meta.n', direction: 'desc' }] });
+      const [descending = ''] = sent.splice(0);
+      for (const key of queried('meta.n')) {
+        assert.ok(descending.includes(key), `${key}\n${descending}`);
+      }
+    });
+
+    test('[record-t69] an index of paths ends with the key where the database keeps none in it; a unique index never', async () => {
+      const { store, sent } = await recorded('tailed');
+      const items = store.collection('items');
+      const key = store.dialect.quote('key');
+      await items.ensureIndex({ name: 'ix_items_state_n', fields: ['state', 'n'] });
+      const plain = sent.splice(0).join('\n');
+      assert.ok(plain.length > 0);
+      assert.equal(plain.includes(`, ${key})`), target.hasKeyInIndex, plain);
+      if (!target.hasKeyInIndex) {
+        assert.equal(count(plain, key), 0, plain);
+      }
+      if (target.hasUniqueIndexes) {
+        // One field or several: the key would make every record unique.
+        await items.ensureIndex({ name: 'ux_items_code', fields: ['code'], unique: true });
+        await items.ensureIndex({ name: 'ux_items_a_b', fields: ['a', 'b'], unique: true });
+        const unique = sent.splice(0).join('\n');
+        assert.match(unique, /UNIQUE/);
+        assert.equal(count(unique, key), 0, unique);
+      }
     });
 
     test('[entity-t82] a schema is an identifier', () => {

@@ -1,7 +1,7 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import type { StoreAny, StoreCondition, StoreGroupValue, StoreScalar } from '@leyyo/record';
-import { SqlBuilder, SqlDialect, type SqlSelectNode } from '@leyyo/record-sql';
+import { SqlBuilder, SqlDialect, type SqlSeekOp, type SqlSelectNode } from '@leyyo/record-sql';
 
 /** A dialect of `$n` placeholders; nothing else is used by the builder below. */
 class TestDialect extends SqlDialect {
@@ -58,8 +58,8 @@ class HookBuilder extends SqlBuilder {
   groupKey(path: string): string {
     return path;
   }
-  orderKey(path: string): string {
-    return path;
+  keys(path: string): readonly string[] {
+    return [`k(${path})`];
   }
   protected project(nodes: readonly SqlSelectNode[]): string {
     return nodes.map((n) => n.key).join();
@@ -122,6 +122,23 @@ class TestBuilder extends HookBuilder {
   protected override guard(test: string, then: string): string {
     return `[${test}: ${then}]`;
   }
+}
+
+/** The hooks of a dialect that seeks numbers by a key of the path. */
+class SeekBuilder extends HookBuilder {
+  protected override seek(x: string, op: SqlSeekOp, value: StoreScalar | null): string | undefined {
+    return typeof value === 'number' ? `seek(${x} ${op} ${this.param(value)})` : undefined;
+  }
+}
+
+/** The text and the parameters of one condition on `x`, with the seek of `SeekBuilder`. */
+function soughtOf(
+  op: StoreCondition['op'],
+  values: readonly StoreScalar[],
+  isInline = false,
+): { text: string; params: readonly unknown[] } {
+  const builder = new SeekBuilder(new TestDialect(), 'v', isInline);
+  return { text: builder.compare('x', { op, values }), params: builder.parameters };
 }
 
 /** The text of one condition on `x`. */
@@ -210,5 +227,29 @@ describe('the operator switch of SqlBuilder', () => {
       builder.compare('x', { op: 'contains', values: ['a'] }),
       'CASE WHEN string(x) THEN contains(x, $1) ELSE FALSE END',
     );
+  });
+
+  test('[record-t68] the seek of a dialect stands before the exact condition, its parameters in the order of the text; an index definition has none', () => {
+    // Equalities and ranges of a value the dialect seeks: (seek AND exact).
+    assert.deepEqual(soughtOf('eq', [5]), { text: '(seek(x eq $1) AND x = $2)', params: [5, 5] });
+    const range = soughtOf('gt', [5]);
+    assert.match(range.text, /^\(seek\(x gt \$1\) AND .*\$2.*\)$/);
+    assert.deepEqual(range.params, [5, 5]);
+    // Both ends of a between are sought, before the condition.
+    const between = soughtOf('between', [1, 9]);
+    assert.match(between.text, /^\(seek\(x gte \$1\) AND \(seek\(x lte \$2\) AND /);
+    assert.deepEqual(between.params.slice(0, 2), [1, 9]);
+    // Each value of an in with its own seek; a value the dialect seeks not, alone.
+    assert.deepEqual(soughtOf('in', [5, 'a']), {
+      text: '((seek(x eq $1) AND x = $2) OR x = $3)',
+      params: [5, 5, 'a'],
+    });
+    assert.deepEqual(soughtOf('eq', ['a']), { text: 'x = $1', params: ['a'] });
+    // The negations are never sought: a seek names what matches.
+    assert.doesNotMatch(soughtOf('not-eq', [5]).text, /seek/);
+    assert.doesNotMatch(soughtOf('not-between', [1, 9]).text, /seek/);
+    assert.doesNotMatch(soughtOf('not-in', [5]).text, /seek/);
+    // The conditions of an index definition take the exact condition alone.
+    assert.doesNotMatch(soughtOf('eq', [5], true).text, /seek/);
   });
 });

@@ -7,6 +7,7 @@ import {
   SqlRecordStore,
   SqlRecordStoreSetup,
   type SqlRecordStoreOptions,
+  type SqlSeekOp,
   type SqlSelectNode,
   type SqlSession,
   sqlText,
@@ -17,11 +18,40 @@ import { SqlMysql } from '@leyyo/sql-mysql';
 type MysqlPool = SqlMysql['native'];
 
 // The JSON types of numbers.
-const NUMBER_TYPES = "('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')";
+const NUMBER_NAMES = ['INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL'] as const;
+const NUMBER_TYPES = `(${NUMBER_NAMES.map((n) => `'${n}'`).join(', ')})`;
 // The error number of an index name that exists already (ER_DUP_KEYNAME).
 const DUP_KEYNAME = 1061;
-// The longest text of a field in an index, in characters.
-const INDEX_CHARS = 255;
+// The longest text of a field in an index, in characters: three fields (each a rank, a number and
+// this text) fit the 3072 bytes of an InnoDB index.
+const INDEX_CHARS = 250;
+// The rank of each JSON type in the keys of a path: the order of the types.
+const RANK = { null: 1, boolean: 2, number: 3, string: 4, array: 5, object: 6 } as const;
+// How many keys a path has in an index.
+const KEYS_PER_FIELD = 3;
+// The rank of each name of `JSON_TYPE`.
+const TYPE_RANKS: Readonly<Record<string, number>> = {
+  NULL: RANK.null,
+  BOOLEAN: RANK.boolean,
+  ...Object.fromEntries(NUMBER_NAMES.map((n) => [n, RANK.number])),
+  STRING: RANK.string,
+  ARRAY: RANK.array,
+  OBJECT: RANK.object,
+};
+
+/**
+ * A text literal of a key expression, with its character set written out. MySQL keeps the literals
+ * of a functional index in the default collation of `utf8mb4` and matches an expression of a
+ * statement only when its literals have the same one; a bare literal takes the collation of the
+ * connection, so a connection of another collation would never read the index. The `CAST` of the
+ * text key names its character set for the same reason.
+ */
+function text(value: string): string {
+  return `_utf8mb4'${value.replaceAll("'", "''")}'`;
+}
+
+// The number key of a value that is no number.
+const NO_NUMBER = '0E0';
 
 /**
  * Conditions over a `JSON` column. Paths are `JSON_EXTRACT` paths, which never step into arrays;
@@ -30,7 +60,7 @@ const INDEX_CHARS = 255;
  */
 class MysqlBuilder extends SqlBuilder {
   path(path: string): string {
-    return `JSON_EXTRACT(${this.root}, '${sqlText.jsonPath(this.segments(path))}')`;
+    return `JSON_EXTRACT(${this.root}, ${text(sqlText.jsonPath(this.segments(path)))})`;
   }
 
   /** `JSON_MERGE_PRESERVE` of one `JSON_OBJECT` per present key, nested for an object. */
@@ -79,8 +109,40 @@ class MysqlBuilder extends SqlBuilder {
     return this.path(path);
   }
 
-  orderKey(path: string): string {
-    return this.path(path);
+  /**
+   * MySQL indexes no JSON value, so a path has three keys of plain types: the rank of its JSON
+   * type (NULL when missing; null, booleans, numbers, strings, arrays, objects), its number (0
+   * for another type) and its text (the first 250 characters of a string, compared by code point;
+   * the JSON text of a boolean, a list or an object; empty for a number). They sort a path, an
+   * index holds them and `seek` compares them. A string is sorted by its first 250 characters.
+   */
+  keys(path: string): readonly string[] {
+    return this._keys(this.path(path));
+  }
+
+  /**
+   * The keys of the path equal those of the value, or the number or text key is on the value's
+   * side of it; a string longer than an index key is compared by its start, which the exact
+   * condition after the seek completes.
+   */
+  protected override seek(x: string, op: SqlSeekOp, value: StoreScalar | null): string | undefined {
+    const [rank = '', number = '', string = ''] = this._keys(x);
+    const compare = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' }[op];
+    if (typeof value === 'number') {
+      return `${rank} = ${String(RANK.number)} AND ${number} ${compare} ${this.param(value, (p) => `CAST(${p} AS DOUBLE)`)}`;
+    }
+    if (typeof value === 'string') {
+      const start = Array.from(value).slice(0, INDEX_CHARS).join('');
+      // A cut text is equal to, or on the same side as, the start of the whole one.
+      const cut = { eq: '=', gt: '>=', gte: '>=', lt: '<=', lte: '<=' }[op];
+      return `${rank} = ${String(RANK.string)} AND ${number} = ${NO_NUMBER} AND ${string} ${cut} ${this.param(start)}`;
+    }
+    if (op !== 'eq') {
+      return undefined;
+    }
+    return value === null
+      ? `${rank} = ${String(RANK.null)}`
+      : `${rank} = ${String(RANK.boolean)} AND ${number} = ${NO_NUMBER} AND ${string} = '${String(value)}'`;
   }
 
   protected isType(x: string, type: 'string' | 'number' | 'array' | 'object'): string {
@@ -167,10 +229,19 @@ class MysqlBuilder extends SqlBuilder {
     return this.param(JSON.stringify(value), (p) => `CAST(${p} AS JSON)`);
   }
 
-  /** A field of an index: its type and its text, so `1` and `"1"` stay apart; NULL when missing. */
-  indexKey(path: string): string {
-    const x = this.path(path);
-    return `CAST(CONCAT(JSON_TYPE(${x}), ':', JSON_UNQUOTE(${x})) AS CHAR(${String(INDEX_CHARS)})) COLLATE utf8mb4_bin`;
+  /** The keys of the JSON at `x` (`keys`). */
+  private _keys(x: string): readonly string[] {
+    const type = `JSON_TYPE(${x})`;
+    const ranks = Object.entries(TYPE_RANKS)
+      .map(([name, rank]) => `WHEN ${text(name)} THEN ${String(rank)}`)
+      .join(' ');
+    const isNumber = `${type} IN (${NUMBER_NAMES.map(text).join(', ')})`;
+    return [
+      `(CASE ${type} ${ranks} END)`,
+      `CAST(CASE WHEN ${isNumber} THEN ${x} ELSE 0 END AS DOUBLE)`,
+      `CAST(CASE WHEN ${isNumber} THEN ${text('')} ELSE JSON_UNQUOTE(${x}) END ` +
+        `AS CHAR(${String(INDEX_CHARS)}) CHARACTER SET utf8mb4) COLLATE utf8mb4_bin`,
+    ];
   }
 }
 
@@ -250,16 +321,19 @@ class MysqlDialect extends SqlDialect {
   override schemaQuery(_table: string, name: string, schema: string | undefined): string {
     const db = schema === undefined ? 'DATABASE()' : `'${schema}'`;
     return (
-      "SELECT 'table' AS kind, TABLE_NAME AS name FROM information_schema.TABLES " +
+      "SELECT 'table' AS kind, TABLE_NAME AS name, NULL AS detail FROM information_schema.TABLES " +
       `WHERE TABLE_SCHEMA = ${db} AND TABLE_NAME = '${name}' ` +
-      "UNION ALL SELECT DISTINCT 'index', INDEX_NAME FROM information_schema.STATISTICS " +
-      `WHERE TABLE_SCHEMA = ${db} AND TABLE_NAME = '${name}'`
+      "UNION ALL SELECT 'index', INDEX_NAME, COUNT(*) FROM information_schema.STATISTICS " +
+      `WHERE TABLE_SCHEMA = ${db} AND TABLE_NAME = '${name}' GROUP BY INDEX_NAME`
     );
   }
 
   /**
-   * A functional index on the paths, unique when asked. MySQL has no partial indexes: the fields of
-   * a record outside the conditions are NULL, and so is a missing one, which never conflicts.
+   * A functional index on the keys of the paths (`MysqlBuilder.keys`), unique when asked. MySQL
+   * has no partial indexes: the keys of a record outside the conditions are NULL (so the
+   * statements of the store, which write the plain keys, do not read such an index), and the rank
+   * of a missing field is NULL, which never conflicts. InnoDB ends every index with the primary
+   * key by itself.
    */
   createIndex(table: string, index: StoreIndex): readonly string[] {
     const sql = new MysqlBuilder(this, '`value`', true);
@@ -271,14 +345,20 @@ class MysqlDialect extends SqlDialect {
     }
     const where = sql.where(index.where ?? []);
     const fields = index.fields
-      .map((f) => {
-        const key = sql.indexKey(f);
-        return where === this.isTrue ? `(${key})` : `((CASE WHEN ${where} THEN ${key} END))`;
-      })
+      .flatMap((f) => sql.keys(f))
+      .map((key) => (where === this.isTrue ? `(${key})` : `((CASE WHEN ${where} THEN ${key} END))`))
       .join(', ');
     return [
       `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX \`${index.name}\` ON ${table} (${fields})`,
     ];
+  }
+
+  /**
+   * A current index of paths has three key parts per field (`information_schema.STATISTICS`); an
+   * older one had one. The multi-valued index of a list has not changed.
+   */
+  override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
+    return index.isList === true || Number(detail) === index.fields.length * KEYS_PER_FIELD;
   }
 
   /** Whether the error, or one of its causes, is MySQL's ER_DUP_KEYNAME. */

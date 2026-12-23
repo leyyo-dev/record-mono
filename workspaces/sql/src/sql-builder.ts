@@ -23,6 +23,9 @@ export interface SqlSelectNode {
   readonly children: readonly SqlSelectNode[];
 }
 
+/** The operators a `SqlBuilder.seek` is asked for. */
+export type SqlSeekOp = 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
+
 // The comparison of each operator a HAVING takes, over a number of a group.
 const HAVING: Readonly<Record<string, string>> = {
   eq: '=',
@@ -39,6 +42,11 @@ const HAVING: Readonly<Record<string, string>> = {
  * matches, strings compare by code point. Values become parameters of the dialect, or literals for
  * index definitions, which take none. Each database writes the JSON expressions; the joining is
  * shared.
+ *
+ * `keys` is the one writer of the expressions of a path that an index holds: `SqlDialect.createIndex`
+ * indexes them, `order` sorts by them and an equality or a range compares them (`seek`, or the
+ * dialect's own `equals`), so the text of a statement and the text of the index are the same and
+ * the planner of the database matches them.
  * @see Unicode
  */
 export abstract class SqlBuilder {
@@ -50,6 +58,8 @@ export abstract class SqlBuilder {
   protected root: string;
   /** Values as literals instead of parameters (index definitions). */
   protected readonly isInline: boolean;
+  /** Whether `sought` writes the seek of the dialect: not inside a negation. */
+  private _isSeeking = true;
   /** The element aliases of `any` made so far, so nested ones get their own names. */
   protected variables = 0;
 
@@ -92,6 +102,16 @@ export abstract class SqlBuilder {
   /** One condition, with the semantics of `StoreCondition`. */
   condition(condition: StoreCondition): string {
     return this.compare(this.path(condition.path), condition);
+  }
+
+  /**
+   * The order terms of a path: its `keys`, each in the direction (`SqlDialect.order`), so an index
+   * of the path gives the order without a sort.
+   */
+  order(path: string, direction: 'asc' | 'desc'): string {
+    return this.keys(path)
+      .map((k) => this.dialect.order(k, direction))
+      .join(', ');
   }
 
   /** A HAVING condition on the number of a group value. */
@@ -231,7 +251,7 @@ export abstract class SqlBuilder {
     const keys = (): string[] => [...new Set(values.map(String))];
     switch (condition.op) {
       case 'null':
-        return this.isNull(x);
+        return this.sought(x, 'eq', null, () => this.isNull(x));
       case 'not-null':
         return `(${this.isValued(x)})`;
       case 'undefined':
@@ -239,27 +259,29 @@ export abstract class SqlBuilder {
       case 'not-undefined':
         return `${this.presence(x)} IS NOT NULL`;
       case 'true':
-        return this.isBoolean(x, true);
+        return this.sought(x, 'eq', true, () => this.isBoolean(x, true));
       case 'false':
-        return this.isBoolean(x, false);
+        return this.sought(x, 'eq', false, () => this.isBoolean(x, false));
       case 'empty-array':
         return this.guard(this.isType(x, 'array'), not(this.hasElements(x)));
       case 'not-empty-array':
         return this.guard(this.isType(x, 'array'), this.hasElements(x));
       case 'eq':
-        return this.equals(x, first);
+        return this.sought(x, 'eq', first, () => this.equals(x, first));
       case 'not-eq':
         return this.guard(this.isValued(x), not(this.equals(x, first)));
       case 'gt':
-        return this.ordered(x, '>', first);
+        return this.sought(x, 'gt', first, () => this.ordered(x, '>', first));
       case 'gte':
-        return this.ordered(x, '>=', first);
+        return this.sought(x, 'gte', first, () => this.ordered(x, '>=', first));
       case 'lt':
-        return this.ordered(x, '<', first);
+        return this.sought(x, 'lt', first, () => this.ordered(x, '<', first));
       case 'lte':
-        return this.ordered(x, '<=', first);
+        return this.sought(x, 'lte', first, () => this.ordered(x, '<=', first));
       case 'between':
-        return this.between(x, '', first, second);
+        return this.sought(x, 'gte', first, () =>
+          this.sought(x, 'lte', second, () => this.between(x, '', first, second)),
+        );
       case 'not-between':
         return this.between(x, 'NOT ', first, second);
       case 'starts':
@@ -281,7 +303,7 @@ export abstract class SqlBuilder {
       case 'in':
         return this.oneOf(x, values);
       case 'not-in':
-        return this.guard(this.isValued(x), not(this.oneOf(x, values)));
+        return this.guard(this.isValued(x), not(this._unsought(() => this.oneOf(x, values))));
       case 'includes':
         return this.includes(x, values);
       case 'not-includes':
@@ -335,9 +357,45 @@ export abstract class SqlBuilder {
     return this.number(value);
   }
 
-  /** The value equals one of the scalars; an OR of `equals` by default. */
+  /** The value equals one of the scalars; an OR of `equals` (each with its `seek`) by default. */
   protected oneOf(x: string, values: readonly StoreScalar[]): string {
-    return `(${values.map((v) => this.equals(x, v)).join(' OR ')})`;
+    return `(${values.map((v) => this.sought(x, 'eq', v, () => this.equals(x, v))).join(' OR ')})`;
+  }
+
+  /**
+   * The exact condition, after the `seek` of the dialect when it has one: `(seek AND exact)`. The
+   * seek is written first, so `?` placeholders keep the order of the text. Index definitions
+   * (`isInline`) take the exact condition alone.
+   */
+  protected sought(
+    x: string,
+    op: SqlSeekOp,
+    value: StoreScalar | null,
+    exact: () => string,
+  ): string {
+    const seek = this.isInline || !this._isSeeking ? undefined : this.seek(x, op, value);
+    return seek === undefined ? exact() : `(${seek} AND ${exact()})`;
+  }
+
+  /** A condition that is negated: no index answers it, so it is written without a seek. */
+  private _unsought(write: () => string): string {
+    this._isSeeking = false;
+    try {
+      return write();
+    } finally {
+      this._isSeeking = true;
+    }
+  }
+
+  /**
+   * A condition over the `keys` of the path at `x` that every value matching the exact condition
+   * matches too (equal to `value`, or on its side of it), written so the database reads it from an
+   * index of the path; `undefined` (the default) when the exact condition is such a condition
+   * already, or when the dialect has none for the operator or the value.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; dialects override it
+  protected seek(_x: string, _op: SqlSeekOp, _value: StoreScalar | null): string | undefined {
+    return undefined;
   }
 
   /** `includes`: an array holding every value; guarded by its type by default. */
@@ -410,6 +468,11 @@ export abstract class SqlBuilder {
   /** The expression a group key is selected and grouped by; read back with `SqlDialect.groupKey`. */
   abstract groupKey(path: string): string;
 
-  /** The expression a path is sorted by. */
-  abstract orderKey(path: string): string;
+  /**
+   * The key expressions of a path, in order: what an index of the path holds
+   * (`SqlDialect.createIndex`) and what an order sorts by (`order`). Sorted in turn they give the
+   * order of the values (missing first); an equality or a range of the dialect compares the same
+   * expressions (`seek`, `equals`), so an index of the path serves the three.
+   */
+  abstract keys(path: string): readonly string[];
 }

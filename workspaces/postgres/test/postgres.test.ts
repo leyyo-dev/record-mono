@@ -17,6 +17,7 @@ import {
 } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_POSTGRES_HOST is set, with the other SQL_POSTGRES_* keys of the
@@ -61,6 +62,28 @@ describe.skipIf(!isSet)('postgres', () => {
   recordStoreUniqueSuite(2, 5, create);
 });
 
+describe.skipIf(!isSet)('postgres indexes', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-postgres',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
+  sqlPlanSuite({
+    create,
+    explain: async (store, sql, params) => {
+      const plan = await store.native.execute(`EXPLAIN ${sql}`, [...params]);
+      return plan.rows.map((r) => String(r['QUERY PLAN'])).join('\n');
+    },
+    analyze: (table) => [`ANALYZE ${table}`],
+    sort: /Sort/,
+    // The index of record-postgres before record-60: no NULLS FIRST, no key at its end.
+    oldIndex: (table, name) => [
+      `CREATE INDEX "${name}" ON ${table} (((value #> '{state}')), ((value #> '{n}')))`,
+    ],
+    dropIndex: (table, name) => [`DROP INDEX ${table.replace(/"[^"]+"$/, `"${name}"`)}`],
+  });
+});
+
 describe.skipIf(!isSet)('the schema of the store', () => {
   vitestKit.useRealRun({
     package: '@leyyo/record-postgres',
@@ -92,6 +115,7 @@ sqlSetupSuite({
   create: (name) => PostgresRecordStore.create(name),
   tables: ['"items"', '"docs"."x"'],
   keyOrder: 'd."key" ASC',
+  hasKeyInIndex: true,
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

@@ -91,20 +91,76 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     the whole JSON value of each row, which is what ran file-mono's chunk links out of sort
     memory (2026-12-02) and why they are read without an order. A paged list gives an `orderBy`;
     a loop that removes what it reads asks for the first page again.
-  - Declared indexes stay as they are declared: the layer appends no key to them, and changes no
-    index that exists. Measured on the generated statement (`state = 'x'` ordered by `n`,
-    `LIMIT 20 OFFSET 40`, index `(state, n)`, 2026-12-23), with and without the key term:
-    PostgreSQL 16.15 (200 000 rows, 20 000 matching) takes the index for the condition (bitmap
-    scan) and sorts with a top-N heapsort in both, 16 ms each, because the order is
-    `ASC NULLS FIRST` over the JSON value and the index is not; MySQL 8.4.13 (100 000 rows) scans
-    the table and sorts in both (42 and 44 ms); SQL Server 2025 (10 000 rows) scans the clustered
-    index and sorts (TopN Sort) in both, 482 logical reads each. So no declared index served the
-    order before, on any of the three, and the key costs one more column in a sort that ran
-    anyway. Where an index would serve it: InnoDB and SQL Server (a clustered primary key) carry
-    the key in every secondary index, SQLite's tables are `WITHOUT ROWID` and do too; PostgreSQL
-    and Oracle do not, and PostgreSQL 13 and later sort only the ties (incremental sort). Oracle
-    and SQLite were not measured. An index that serves the order of a paged list is a matter of
-    the order expressions matching the index expressions first (open, for leyyo/record-mono).
+  - Before record-60's index work (below) no declared index served the order. Measured then on
+    the generated statement (`state = 'x'` ordered by `n`, `LIMIT 20 OFFSET 40`, index
+    `(state, n)`, 2026-12-23), with and without the key term: PostgreSQL 16.15 (200 000 rows,
+    20 000 matching) took the index for the condition (bitmap scan) and sorted with a top-N
+    heapsort in both, 16 ms each; MySQL 8.4.13 (100 000 rows) scanned the table and sorted in
+    both (42 and 44 ms); SQL Server 2025 (10 000 rows) scanned the clustered index and sorted
+    (TopN Sort) in both, 482 logical reads each. So the key cost one more column in a sort that
+    ran anyway.
+
+- Indexes that the finds read (decided 2026-12-23, record-60; decided by proposal, by the session
+  that works the todo, not by the user yet). The cause was two writers of a field's expression:
+  `createIndex` wrote one, the builder's equality and `orderKey` others, and no planner matches
+  an index by meaning, only by the expression.
+  | Store      | The index held                                                      | The equality wrote                                           | The order wrote                                            |
+  | ---------- | ------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------- |
+  | PostgreSQL | `(value #> '{f}')`, NULLs last                                      | the same (matched)                                           | the same `ASC NULLS FIRST` (not the index's order)         |
+  | MySQL      | `CAST(CONCAT(JSON_TYPE(x), ':', JSON_UNQUOTE(x)) AS CHAR(255))`     | `x = CAST(? AS JSON)`                                        | `x ASC` (a JSON value, which no functional key part holds) |
+  | SQL Server | a computed column `CAST(JSON_VALUE(...) AS nvarchar(450))`          | `j.t = 1 AND j.v = @p` over `OUTER APPLY OPENJSON`           | three `CASE`s over that join                               |
+  | Oracle     | `type \|\| ':' \|\| JSON_QUERY(... WITH ARRAY WRAPPER)` in a `CASE` | `type = 'string' AND '"' \|\| JSON_VALUE(...) = '"' \|\| :1` | three `CASE`s, `NULLS FIRST`                               |
+  | SQLite     | `("value" -> '$."f"')` (JSON text)                                  | `json_type(x) = 'text' AND (x ->> '$') = ?`                  | `(x ->> '$')`                                              |
+  - One writer: `SqlBuilder.keys(path)` gives the key expressions of a path (the rank of its JSON
+    type, then its number and its text, or the value itself where the database orders it:
+    PostgreSQL's `jsonb`, SQLite's values). `SqlDialect.createIndex` indexes them,
+    `SqlBuilder.order` sorts by them, and an equality or a range compares them: as the exact
+    condition (PostgreSQL, SQLite), as a `seek` written before the exact condition (MySQL,
+    Oracle: `(seek AND exact)`; never inside a negation or an index definition), or instead of
+    it (SQL Server, whose exact condition is a join of `OPENJSON` that no index reads; the keys
+    answer `eq`, `in`, the ranges, `true`, `false` and `null` of numbers, booleans and strings
+    under 250 characters on the record itself). `record-t67` holds the texts equal per driver.
+  - The key column: PostgreSQL and Oracle keep no primary key in an index, so the layer ends an
+    index that is not unique with the key column there (Oracle: also not one with conditions);
+    InnoDB, SQL Server (clustered primary key) and SQLite (`WITHOUT ROWID`) end every index
+    with it themselves, and the layer adds none. A unique index never gets it (`record-t69`).
+    With the key, an ascending page comes off the index without a sort on all five.
+  - A descending page (`n DESC, key ASC`) still sorts, except on PostgreSQL (backward scan and
+    an incremental sort of the ties). Running the key in the direction of the last order term
+    (as Firestore does) would close it; it changes the tie order every store and
+    `record-t61` promise, so it was not done here.
+  - Limits taken with it: MySQL's connection collation changes the type of a plain literal, so
+    the keys write `_utf8mb4'...'` and `CHARACTER SET utf8mb4` (else the index is never
+    matched); MySQL compares the number key with a `DOUBLE` (`0E0`, `CAST(? AS DOUBLE)`). SQL
+    Server indexes a `float` computed column only when it is `PERSISTED`; the rank and the text
+    are not stored. Oracle keeps a descending column as `SYS_OP_DESCEND(...)`, which is never
+    NULL, so its unique indexes are ascending (and answer no order), and the rank is negative
+    so that `rank DESC` puts a missing field first without `NULLS FIRST`. Strings are sorted
+    by their first 250 characters (MySQL, SQL Server) or 1000 bytes (Oracle); before, they
+    were sorted whole.
+  - Measured (2026-12-23, `state = ?` ordered by `n`, `LIMIT 20 OFFSET 40`, index `(state, n)`;
+    before → after):
+    | Store                                                                                       | Rows    | Before                                                       | After                                                             |
+    | ------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------ | ----------------------------------------------------------------- |
+    | PostgreSQL 16.15                                                                            | 200 000 | bitmap index scan, top-N heapsort, 16 ms                     | `Index Scan using`, no sort, 0.15 ms                              |
+    | MySQL 8.4.13                                                                                | 100 000 | table scan, sort, 42 ms                                      | `Index lookup`, no sort                                           |
+    | SQL Server 2025                                                                             | 20 000  | clustered index scan, TopN Sort, 1012 logical reads          | `Index Seek` (ordered) and key lookup, no sort, 196 logical reads |
+    | Oracle 23.26 Free                                                                           | 20 000  | `TABLE ACCESS FULL`, `WINDOW SORT PUSHED RANK`, 1256 buffers | `INDEX RANGE SCAN`, `WINDOW NOSORT STOPKEY`, 62 buffers           |
+    | SQLite 3.43                                                                                 | 20 000  | `SCAN`, `USE TEMP B-TREE FOR ORDER BY`                       | `SEARCH ... USING INDEX`, no sort                                 |
+    | The planner decides: SQL Server kept the scan and the sort at 4 000 rows, and for an        |
+    | equality alone that matches a tenth of the table (2 000 key lookups cost more than the      |
+    | scan; the rare value of the test takes the seek). Oracle took the index for the tenth only  |
+    | with a histogram on the index columns; with plain statistics it scanned (1256 buffers), and |
+    | `EXPLAIN PLAN` with a bound value reckons with the average value. The gated test            |
+    | `record-t70` asserts the index in the plan of each server (SQLite always).                  |
+  - Indexes that exist: nothing drops or recreates an index, as before (`ensureIndex` makes
+    what is missing; the repo has no drop). `StoreCollection.inspect(indexes)` now also names
+    the indexes that exist with another definition (`StoreSchemaState.changed`; the SQL stores
+    read it of the catalog: `NULLS FIRST` in PostgreSQL's definition, the number of key columns
+    elsewhere, the `CASE json_type(` in SQLite's), and `RecordCollection.start` logs them once
+    as the developer warning `leyyo.record.changed.index` and goes on. The recreate is the
+    migrate path's: drop the index in a migration, then `leyyo run core.schema`. An old index
+    stays correct; an old unique index still guards (`record-t71`, `record-t72`).
 
 ## Tests
 

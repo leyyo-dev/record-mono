@@ -115,15 +115,34 @@ export abstract class SqlDialect {
   /**
    * A statement on the database's catalog whose rows say what exists of a collection's table: a
    * row with `kind` `table` when the table exists, and a row with `kind` `index` and the `name` of
-   * each of its indexes. `table` is the qualified, quoted name; `name` (the collection) and
+   * each of its indexes, with a `detail` of its definition that `isCurrentIndex` reads (NULL in
+   * the row of the table). `table` is the qualified, quoted name; `name` (the collection) and
    * `schema` are checked identifiers (letters, digits and underscores), so they go into the text
    * as literals; `undefined` schema means the connection's default. A dialect that cannot ask
    * leaves it out, and a start does not check the table (`StoreCollection.inspect`).
    */
   schemaQuery?(table: string, name: string, schema: string | undefined): string;
 
-  /** The statements that create an index of a collection unless it exists. */
+  /**
+   * The statements that create an index of a collection unless it exists. The fields of an index
+   * are the `keys` of their paths (`SqlBuilder.keys`), written by the same builder that writes
+   * the conditions and the orders, so the statements of the store match the index. Where the
+   * database does not carry the primary key in an index (PostgreSQL, Oracle), an index that is
+   * not unique ends with the key column, so it also gives the order of a paged find
+   * (`paths, key`).
+   */
   abstract createIndex(table: string, index: StoreIndex): readonly string[];
+
+  /**
+   * Whether an index that exists under the name of `index` is the one `createIndex` makes now,
+   * told from the `detail` of its row of `schemaQuery`; `false` for an index of an older
+   * definition (other expressions, no key at its end), which `StoreCollection.inspect` then names
+   * in `changed`. True by default, for a dialect that cannot tell.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; dialects override it
+  isCurrentIndex(_index: StoreIndex, _detail: unknown): boolean {
+    return true;
+  }
 
   /**
    * Whether the error of an index statement says the index exists already, for databases without

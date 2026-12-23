@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, DeveloperError, SchemaConfig, schemaSteps } from '@leyyo/core';
+import { config, DeveloperError, developerWarnings, SchemaConfig, schemaSteps } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { recordStores, type StoreCollection } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
@@ -138,6 +138,46 @@ describe('schema steps', () => {
     );
     await jobs.start({ shouldCheck: false });
     assert.equal((await jobs.collection.inspect())?.hasCollection, false);
+  });
+
+  test('[record-t72] a start names the indexes of an older definition as a developer warning and goes on; it drops and makes nothing', async () => {
+    await strictStore('main');
+    const jobs = RecordCollection.define({
+      namespace: 'changed',
+      name: 'jobs',
+      indexes: [{ name: 'state', fields: ['state', 'n'] }],
+    });
+    await jobs.ensure();
+    const name = `ix_${jobs.table}_state`;
+    // The store finds the index made with an older definition (as a SQL store reads it of its
+    // catalog).
+    const inspect = vi
+      .spyOn(jobs.collection, 'inspect')
+      .mockResolvedValue({ hasCollection: true, indexes: [name], changed: [name] });
+    const ensureIndex = vi.spyOn(jobs.collection, 'ensureIndex');
+    const warn = vi.spyOn(developerWarnings, 'warn');
+    try {
+      config.$testSet(SchemaConfig, { onStart: false });
+      await jobs.start();
+      // The store is asked with the indexes of the collection, so it can compare the definitions.
+      assert.deepEqual(inspect.mock.calls[0]?.[0], [{ name, fields: ['state', 'n'] }]);
+      assert.equal(warn.mock.calls.length, 1);
+      const [key, message, params] = warn.mock.calls[0] ?? [];
+      assert.equal(key, 'leyyo.record.changed.index');
+      assert.match(String(message), new RegExp(name));
+      assert.deepEqual(params?.['indexes'], [name]);
+      assert.match(String(params['fix']), /records\.changed\.main/);
+      assert.equal(ensureIndex.mock.calls.length, 0);
+      // A store that names none warns of nothing.
+      inspect.mockResolvedValue({ hasCollection: true, indexes: [name], changed: [] });
+      await jobs.start();
+      assert.equal(warn.mock.calls.length, 1);
+    } finally {
+      warn.mockRestore();
+      ensureIndex.mockRestore();
+      inspect.mockRestore();
+      developerWarnings.$testReset();
+    }
   });
 
   test('[entity-t737] a start makes the table and indexes where schemaSteps.isOnStart says so, else stays strict', async () => {

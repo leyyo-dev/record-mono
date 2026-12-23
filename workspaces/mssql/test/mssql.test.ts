@@ -12,6 +12,7 @@ import { MssqlRecordStore } from '@leyyo/record-mssql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_MSSQL_HOST is set, with the other SQL_MSSQL_* keys of the
@@ -66,6 +67,47 @@ describe.skipIf(!isSet)('mssql', () => {
   recordStoreUniqueSuite(2, 5, create);
 });
 
+describe.skipIf(!isSet)('mssql indexes', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mssql',
+    target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
+    kind: 'container',
+  });
+  // The computed column of a field in the index of record-mssql before record-60.
+  const oldColumn = (table: string, name: string, path: string): string =>
+    `ALTER TABLE ${table} ADD [${name}] AS ` +
+    `CAST(JSON_VALUE(CAST([value] AS nvarchar(max)), '$."${path}"') AS nvarchar(450))`;
+  sqlPlanSuite({
+    create,
+    // The plan of the run itself (its XML), which comes as a second result.
+    explain: async (store, sql, params) => {
+      assert.ok(store instanceof MssqlRecordStore);
+      const request = store.native.native.request();
+      params.forEach((value, i) => {
+        request.input(`p${String(i)}`, value);
+      });
+      const result = await request.query(`SET STATISTICS XML ON; ${sql}; SET STATISTICS XML OFF;`);
+      const [, plan] = result.recordsets as unknown as Record<string, unknown>[][];
+      return Object.values(plan?.[0] ?? {})
+        .map(String)
+        .join('\n');
+    },
+    // With fewer, SQL Server scans the table and sorts, which is cheaper there.
+    rows: 20_000,
+    analyze: (table) => [`UPDATE STATISTICS ${table}`],
+    sort: /PhysicalOp="Sort"/,
+    oldIndex: (table, name) => [
+      oldColumn(table, `${name}_0`, 'state'),
+      oldColumn(table, `${name}_1`, 'n'),
+      `CREATE INDEX [${name}] ON ${table} ([${name}_0], [${name}_1])`,
+    ],
+    dropIndex: (table, name) => [
+      `DROP INDEX [${name}] ON ${table}`,
+      `ALTER TABLE ${table} DROP COLUMN [${name}_0], [${name}_1]`,
+    ],
+  });
+});
+
 describe.skipIf(!isSet)('the schema of the store', () => {
   vitestKit.useRealRun({
     package: '@leyyo/record-mssql',
@@ -103,6 +145,7 @@ sqlSetupSuite({
   create: (name) => MssqlRecordStore.create(name),
   tables: ['[items]', '[docs].[x]'],
   keyOrder: 'd.[key] ASC',
+  hasKeyInIndex: false,
   hasUniqueIndexes: false,
   resetDatabases: () => {
     sqls.$testReset();

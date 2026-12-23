@@ -64,8 +64,49 @@ const page = await uploads.find({
   again instead of raising `offset`.
 - Without an `orderBy` a find promises no order and no stable pages; no sort is added to it, so
   "any 100 that match" stays as cheap as it is. A paged list gives an `orderBy`.
-- An index declared for the order (`(state, expiresAtMs)`) stays as it is declared: the layer adds
-  no key to it (CONTRIBUTING.md, "Paged reads").
+- An index declared for the condition and the order (`(state, expiresAtMs)`) gives such a page
+  without a sort ("Indexes" below).
+
+## Indexes
+
+An index a collection declares (`indexes: [{ name: 'due', fields: ['state', 'expiresAtMs'] }]`)
+is read by the finds of the SQL stores: an equality or a range on its first fields, and an
+`orderBy` on the next ones, with a window or without. The index and the statements write the
+same expressions of a field (its keys: the rank of its JSON type, then its value), from one
+place in each driver, so the planner of the database matches them.
+
+| Store      | A field in the index                                                         | The key of the record                  | A page `state = ? ORDER BY n` (ascending) |
+| ---------- | ---------------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------- |
+| PostgreSQL | the `jsonb` value, `ASC NULLS FIRST`                                         | appended by the layer                  | index scan, no sort                       |
+| MySQL      | rank, number (`DOUBLE`), first 250 characters                                | in every InnoDB index                  | index lookup, no sort                     |
+| SQL Server | three computed columns: rank, number (`float`, stored), first 250 characters | in every index (clustered primary key) | index seek, no sort                       |
+| Oracle     | rank (descending), number (`BINARY_DOUBLE`), first 1000 bytes                | appended by the layer                  | index range scan, `WINDOW NOSORT STOPKEY` |
+| SQLite     | rank, value                                                                  | in every index (`WITHOUT ROWID`)       | index search, no sort                     |
+
+- The fields of the index are in the order of use: the fields compared with `eq` first, then the
+  fields of the `orderBy`, in its order. A unique index gets no key column: it would make every
+  record unique.
+- The planner still decides. SQL Server scanned and sorted a table of 4 000 records and took the
+  index at 20 000; Oracle takes it by its estimate of the matching records, which needs the
+  statistics of the table (and a histogram on the index columns for a value that is common).
+- What no index answers: a negation (`not-eq`, `not-in`), the string operators (`starts`,
+  `contains`, `matches`), a condition inside an `any`, and on PostgreSQL a range of strings
+  (`jsonb` compares strings by the collation of the database, the store by code point). On MySQL
+  and SQL Server a string is sorted by its first 250 characters, on Oracle by its first 1000
+  bytes: longer strings that share them come in no promised order among themselves. On MySQL an
+  index with conditions, and on Oracle an index with conditions or a unique index of several
+  fields, only guards: the statements do not read it. On Oracle a unique index of one field
+  answers the conditions of the field, not an order by it. SQL Server has no index for the
+  elements of a list.
+- A descending order of a page (`n DESC`, then the key ascending) reads the index backward on
+  PostgreSQL and sorts only the ties (incremental sort); the other databases sort the matching
+  records, because the key term runs the other way.
+- An index made by an older version stays as it is: no start and no schema command drops an
+  index. A SQL store that finds one under the name with another definition says so once at the
+  start, as the developer warning `leyyo.record.changed.index` (the collection, the indexes, the
+  fix), and goes on; such an index is still correct (a unique one still guards) but the finds
+  may not read it. To renew it, drop it in a migration and run `leyyo run core.schema`, which
+  makes it with the current definition.
 
 ## Commands
 

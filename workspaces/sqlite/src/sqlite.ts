@@ -20,6 +20,10 @@ import { SqlSqlite } from '@leyyo/sql-sqlite';
 
 // The JSON types of numbers, as `json_type` names them.
 const NUMBER_TYPES = "('integer', 'real')";
+// The rank of each JSON type in the keys of a path: the order of the types.
+const RANK = { null: 1, false: 2, true: 3, number: 4, text: 5, array: 6, object: 7 } as const;
+// What the definition of a current index of paths holds (`sqlite_master.sql`).
+const CURRENT_INDEX = 'CASE json_type(';
 // The function that matches a regular expression of `matches` in the process (`storeCheck.test`).
 const MATCHES = 'leyyo_matches';
 // A schema-qualified table: `"docs"."x"`.
@@ -89,9 +93,13 @@ class SqliteBuilder extends SqlBuilder {
     return this.path(path);
   }
 
-  /** The SQL value: NULL, then numbers, then strings by code point (SQLite's order of types). */
-  orderKey(path: string): string {
-    return this._scalar(this.path(path));
+  /**
+   * The rank of the JSON type (NULL when missing; null, false, true, numbers, strings, arrays,
+   * objects), then the SQL value (a number, or text by code point; 0 where the rank says it all).
+   * The two sort a path, an index holds them and `equals` and `ordered` compare them.
+   */
+  keys(path: string): readonly string[] {
+    return this._keys(this.path(path));
   }
 
   protected isType(x: string, type: 'string' | 'number' | 'array' | 'object'): string {
@@ -106,11 +114,11 @@ class SqliteBuilder extends SqlBuilder {
   }
 
   protected isNull(x: string): string {
-    return `json_type(${x}) = 'null'`;
+    return `${this._keys(x)[0] ?? ''} = ${String(RANK.null)}`;
   }
 
   protected isBoolean(x: string, isTrue: boolean): string {
-    return `json_type(${x}) = '${String(isTrue)}'`;
+    return `${this._keys(x)[0] ?? ''} = ${String(isTrue ? RANK.true : RANK.false)}`;
   }
 
   protected presence(x: string): string {
@@ -121,18 +129,30 @@ class SqliteBuilder extends SqlBuilder {
     return `json_array_length(${x}) > 0`;
   }
 
-  /** Of the same JSON type, then the same SQL value (`1` and `1.0` are one number). */
+  /**
+   * Of the same JSON type, then the same SQL value (`1` and `1.0` are one number), over the keys
+   * of the path, so an index of it is read.
+   */
   protected equals(x: string, value: StoreScalar | undefined): string {
+    const [rank = '', atom = ''] = this._keys(x);
     if (typeof value === 'string') {
-      return `(json_type(${x}) = 'text' AND ${this._scalar(x)} = ${this.textValue(value)})`;
+      return `(${rank} = ${String(RANK.text)} AND ${atom} = ${this.textValue(value)})`;
     }
     if (typeof value === 'number') {
-      return `(json_type(${x}) IN ${NUMBER_TYPES} AND ${this._scalar(x)} = ${this.number(value)})`;
+      return `(${rank} = ${String(RANK.number)} AND ${atom} = ${this.number(value)})`;
     }
     if (typeof value === 'boolean') {
       return this.isBoolean(x, value);
     }
     return this.isNull(x);
+  }
+
+  /** Over the keys of the path, as `equals`: the rank is the type test. */
+  protected override ordered(x: string, op: string, value: StoreScalar | undefined): string {
+    const [rank = '', atom = ''] = this._keys(x);
+    return typeof value === 'number'
+      ? `(${rank} = ${String(RANK.number)} AND ${atom} ${op} ${this.number(value)})`
+      : `(${rank} = ${String(RANK.text)} AND ${atom} ${op} ${this.textValue(value)})`;
   }
 
   protected numberOf(x: string): string {
@@ -199,6 +219,16 @@ class SqliteBuilder extends SqlBuilder {
       `NOT EXISTS (SELECT 1 FROM json_each(${this._json(keys)}) k WHERE NOT EXISTS ` +
       `(SELECT 1 FROM json_each(${x}) e WHERE e.key = k.value))`
     );
+  }
+
+  /** The keys of the JSON at `x` (`keys`). */
+  private _keys(x: string): readonly string[] {
+    const rank =
+      `(CASE json_type(${x}) WHEN 'null' THEN ${String(RANK.null)} WHEN 'false' THEN ${String(RANK.false)} ` +
+      `WHEN 'true' THEN ${String(RANK.true)} WHEN 'integer' THEN ${String(RANK.number)} ` +
+      `WHEN 'real' THEN ${String(RANK.number)} WHEN 'text' THEN ${String(RANK.text)} ` +
+      `WHEN 'array' THEN ${String(RANK.array)} WHEN 'object' THEN ${String(RANK.object)} END)`;
+    return [rank, `ifnull(${this._scalar(x)}, 0)`];
   }
 
   /** The SQL value of the JSON at `x`: text, a number, 1 or 0 for a boolean, NULL. */
@@ -285,23 +315,24 @@ class SqliteDialect extends SqlDialect {
   override schemaQuery(_table: string, name: string, schema: string | undefined): string {
     const master = schema === undefined ? 'sqlite_master' : `"${schema}".sqlite_master`;
     return (
-      `SELECT 'table' AS kind, name AS name FROM ${master} WHERE type = 'table' AND name = '${name}' ` +
-      `UNION ALL SELECT 'index', name FROM ${master} WHERE type = 'index' AND tbl_name = '${name}'`
+      `SELECT 'table' AS kind, name AS name, NULL AS detail FROM ${master} WHERE type = 'table' AND name = '${name}' ` +
+      `UNION ALL SELECT 'index', name, sql FROM ${master} WHERE type = 'index' AND tbl_name = '${name}'`
     );
   }
 
   /**
-   * An expression index on the paths (their JSON text, so `1` and `"1"` stay apart), unique when
-   * asked, partial with the conditions as literals. A record missing a field of a unique index has
-   * NULL there, which never conflicts. SQLite indexes no elements of a list; the conditions read
-   * them with `json_each`.
+   * An expression index on the keys of the paths (`SqliteBuilder.keys`: the rank of the type and
+   * the value, so `1` and `"1"` stay apart), unique when asked, partial with the conditions as
+   * literals. A record missing a field of a unique index has a NULL rank there, which never
+   * conflicts. The tables are `WITHOUT ROWID`, so every index ends with the key by itself.
+   * SQLite indexes no elements of a list; the conditions read them with `json_each`.
    */
   createIndex(table: string, index: StoreIndex): readonly string[] {
     if (index.isList === true) {
       return [];
     }
     const sql = new SqliteBuilder(this, '"value"', true);
-    const fields = index.fields.map((f) => sql.path(f)).join(', ');
+    const fields = index.fields.flatMap((f) => sql.keys(f)).join(', ');
     const where = sql.where(index.where ?? []);
     // The schema goes on the index's name; the table of an index is never qualified.
     const qualified = QUALIFIED.exec(table);
@@ -311,6 +342,14 @@ class SqliteDialect extends SqlDialect {
       `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${name} ON ${on} (${fields})` +
         (where === this.isTrue ? '' : ` WHERE ${where}`),
     ];
+  }
+
+  /**
+   * The text of a current index of paths (`sqlite_master.sql`) holds the rank of the type; an
+   * older one indexed the JSON text of the paths. The primary key's own index has no text.
+   */
+  override isCurrentIndex(_index: StoreIndex, detail: unknown): boolean {
+    return typeof detail !== 'string' || detail.includes(CURRENT_INDEX);
   }
 
   /** SQLite names the index of a taken key only for an index of expressions; never the key. */

@@ -12,6 +12,7 @@ import { SqliteRecordStore } from '@leyyo/record-sqlite';
 import { sqls } from '@leyyo/sql';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { testKit } from '@leyyo/test';
+import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // SQLite needs no server: every run is a database in memory of its own (or a file of a temp folder).
@@ -46,11 +47,29 @@ describe('sqlite', () => {
   }));
 });
 
+describe('sqlite indexes', () => {
+  sqlPlanSuite({
+    create,
+    explain: async (store, sql, params) => {
+      const plan = await store.native.execute(`EXPLAIN QUERY PLAN ${sql}`, [...params]);
+      return plan.rows.map((r) => String(r['detail'])).join('\n');
+    },
+    analyze: () => ['ANALYZE'],
+    sort: /TEMP B-TREE/,
+    // The index of record-sqlite before record-60: the JSON text of each path.
+    oldIndex: (table, name) => [
+      `CREATE INDEX "${name}" ON ${table} (("value" -> '$."state"'), ("value" -> '$."n"'))`,
+    ],
+    dropIndex: (_table, name) => [`DROP INDEX "${name}"`],
+  });
+});
+
 sqlSetupSuite({
   role: 'sqlite',
   create: (name) => SqliteRecordStore.create(name),
   tables: ['"items"', '"docs"."x"'],
   keyOrder: 'd."key" ASC',
+  hasKeyInIndex: false,
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

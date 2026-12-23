@@ -60,8 +60,9 @@ SqliteRecordStore.create().database('main').attach(); // the record store `main`
   their indexes; the store never attaches one itself, so attach it before the first statement.
   Without it the tables live in `main`.
 - Tables and indexes are made by a command (`ensureCollection`, `ensureIndex`, the schema step of
-  `@leyyo/entity`), never on connect. Unique indexes are expression indexes on the JSON text of
-  the fields (so `1` and `"1"` are two values), partial when the index has conditions; a record
+  `@leyyo/entity`), never on connect. Indexes are expression indexes on the rank of the JSON type and the
+  value of each field (so `1` and `"1"` are two values), the expressions the finds compare and
+  sort by, partial when the index has conditions; a record
   missing a field has NULL there, which never conflicts. A list index makes nothing: SQLite
   indexes no elements of a JSON list, and the conditions read them with `json_each`.
 - Conditions use SQLite's JSON functions (`->`, `->>`, `json_type`, `json_each`) and compare

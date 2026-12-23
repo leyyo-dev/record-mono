@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { config, ConflictError, DeveloperError, schemaSteps } from '@leyyo/core';
+import { config, ConflictError, DeveloperError, developerWarnings, schemaSteps } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import {
   RECORD_DEFAULT_NAME,
@@ -12,6 +12,7 @@ import {
   type StoreCollection,
   type StoreCondition,
   type StoreDurability,
+  type StoreIndex,
   type StoreOrder,
   RecordStore,
   type StoreRecord,
@@ -392,11 +393,12 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
     if (schemaSteps.isOnStart(this.options.schemaOnStart?.())) {
       await this.ensure();
     }
-    const state = await collection.inspect();
+    const state = await collection.inspect(this._storeIndexes());
     if (state === undefined) {
       return;
     }
     const table = this.table;
+    this._reportChanged(collection, table, state.changed ?? []);
     const made = new Set(state.indexes.map((i) => i.toLowerCase()));
     const indexes = this._indexes
       .map((i) => `ix_${table}_${i.name}`)
@@ -445,19 +447,53 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
     }
   }
 
+  /**
+   * Says, as a developer warning (`leyyo.record.changed.index`), which indexes exist with another definition than the store makes now
+   * (`StoreSchemaState.changed`). The start goes on: such an index is correct, only slower than
+   * the one the store would make, and neither `start` nor `ensure` drops an index that exists.
+   */
+  private _reportChanged(
+    collection: StoreCollection,
+    table: string,
+    changed: readonly string[],
+  ): void {
+    if (changed.length === 0) {
+      return;
+    }
+    const store = collection.store;
+    developerWarnings.warn(
+      'leyyo.record.changed.index',
+      `The indexes ${changed.join(', ')} of ${table} were made with an older definition in the record store ${store.name} (${store.tech})`,
+      {
+        collection: this._label,
+        table,
+        connection: store.name,
+        driver: store.tech,
+        indexes: [...changed],
+        hint: 'The statements of the store compare and sort by the expressions it indexes now; an index of older expressions stays correct but may not be used, so a find scans or sorts.',
+        fix: `Drop these indexes in a migration (at a quiet time; a unique one stops guarding until it is back), then run leyyo run core.schema (its step ${recordSchema.stepName(this.options.namespace, store.name)}), which makes them again with the current definition. Nothing drops them for you.`,
+      },
+    );
+  }
+
   /** Creates the table or collection and its indexes unless they exist. */
   private async _ensureOnce(): Promise<void> {
     const collection = this._ready();
     await collection.ensureCollection();
-    const table = this.table;
-    for (const index of this._indexes) {
-      await collection.ensureIndex({
-        name: `ix_${table}_${index.name}`,
-        fields: index.fields,
-        ...(index.unique === true ? { unique: true } : {}),
-        ...(index.where === undefined ? {} : { where: index.where }),
-      });
+    for (const index of this._storeIndexes()) {
+      await collection.ensureIndex(index);
     }
+  }
+
+  /** The indexes as the store takes them: named `ix_{table}_{name}`. */
+  private _storeIndexes(): StoreIndex[] {
+    const table = this.table;
+    return this._indexes.map((index) => ({
+      name: `ix_${table}_${index.name}`,
+      fields: index.fields,
+      ...(index.unique === true ? { unique: true } : {}),
+      ...(index.where === undefined ? {} : { where: index.where }),
+    }));
   }
 
   /** The record of the key, or `undefined` (also when it expired). */

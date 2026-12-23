@@ -12,6 +12,7 @@ import { OracleRecordStore } from '@leyyo/record-oracle';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_ORACLE_HOST is set, with the other SQL_ORACLE_* keys of the
@@ -59,6 +60,53 @@ describe.skipIf(!isSet)('oracle', () => {
   recordStoreUniqueSuite(2, 5, create);
 });
 
+describe.skipIf(!isSet)('oracle indexes', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-oracle',
+    target: 'Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)',
+    kind: 'container',
+  });
+  // The key of a field in the index of record-oracle before record-60: its type and its JSON
+  // text, NULL when one of the fields is missing.
+  const oldKey = (path: string): string => {
+    const type = (p: string): string => `JSON_VALUE("value", '$."${p}".type()')`;
+    return (
+      `(CASE WHEN (${type('state')} IS NOT NULL) AND (${type('n')} IS NOT NULL) THEN ${type(path)} || ':' || ` +
+      `JSON_QUERY("value", '$."${path}"' RETURNING VARCHAR2(1000) WITH ARRAY WRAPPER) END)`
+    );
+  };
+  sqlPlanSuite({
+    create,
+    // The plan table belongs to the session, so both statements run on one connection.
+    explain: (store, sql, params) =>
+      store.inTransaction(async (session) => {
+        await session.run(`EXPLAIN PLAN FOR ${sql}`, params);
+        const plan = await session.run(
+          "SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY(NULL, NULL, 'BASIC'))",
+        );
+        return plan.rows.map((r) => String(r['PLAN_TABLE_OUTPUT'])).join('\n');
+      }),
+    analyze: (table) => {
+      const [owner = '', name = ''] = table.split('.');
+      return [`BEGIN DBMS_STATS.GATHER_TABLE_STATS('${owner}', '${name}'); END;`];
+    },
+    // `EXPLAIN PLAN` sees no bound value, so Oracle reckons with the average state, and with ten
+    // states (a tenth of the table each) it scans the table. So the page is of a hundred records
+    // of 20 000, among 500 states. (Run with the value seen and a histogram on the columns of the
+    // index, it read the index for the tenth too: 62 buffers for 1256.)
+    rows: 20_000,
+    pagedState: 'rare',
+    states: 500,
+    // The window of the page (`WINDOW NOSORT STOPKEY` from the index); the `SORT ORDER BY` above
+    // it sorts only the rows of the page.
+    sort: /WINDOW SORT/,
+    oldIndex: (table, name) => [
+      `CREATE INDEX "${name}" ON ${table} (${oldKey('state')}, ${oldKey('n')})`,
+    ],
+    dropIndex: (_table, name) => [`DROP INDEX "${name}"`],
+  });
+});
+
 describe.skipIf(!isSet)('what is particular to Oracle', () => {
   vitestKit.useRealRun({
     package: '@leyyo/record-oracle',
@@ -95,6 +143,7 @@ sqlSetupSuite({
   create: (name) => OracleRecordStore.create(name),
   tables: ['"items"', '"docs"."x"'],
   keyOrder: 'd."key" ASC',
+  hasKeyInIndex: true,
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

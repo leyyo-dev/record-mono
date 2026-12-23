@@ -1,5 +1,11 @@
 import type { BaseError } from '@leyyo/core';
-import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar } from '@leyyo/record';
+import type {
+  StoreAny,
+  StoreCondition,
+  StoreGroupValue,
+  StoreIndex,
+  StoreScalar,
+} from '@leyyo/record';
 import {
   SqlBuilder,
   SqlDialect,
@@ -20,8 +26,17 @@ const TYPE = { null: 0, string: 1, number: 2, boolean: 3, array: 4, object: 5 } 
  * @see Unicode
  */
 const BINARY = 'Latin1_General_100_BIN2_UTF8';
-// Splits the sort keys of one path, so each gets the direction.
-const ORDER_SEPARATOR = '\u0000';
+// The rank of each JSON type in the keys of a path: the order of the types.
+const RANK = { null: 1, false: 2, true: 3, number: 4, string: 5, array: 6, object: 7 } as const;
+// The longest text of a path in an index, in characters (UTF-16 units): three fields (each a rank,
+// a number and this text) fit the 1700 bytes of an index key.
+const INDEX_CHARS = 250;
+// The number key of a value that is no number.
+const NO_NUMBER = '0E0';
+// The suffixes of the computed columns of a field of an index: its rank, its number, its text.
+const KEY_SUFFIXES = ['r', 'n', 't'] as const;
+// The comparison of each operator that the keys of a path answer.
+const KEYED: Readonly<Record<string, string>> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
 
 /** A scope of `any`: the joins its paths need, by path. */
 type Scope = Map<string, string>;
@@ -31,6 +46,11 @@ type Scope = Map<string, string>;
  * so each path is joined once with `OUTER APPLY OPENJSON(parent)` on its last segment: its `t`
  * is the type (missing: NULL), its `v` the value as text (objects and arrays as JSON). Paths never
  * step into arrays: their keys are indexes, never the names of a path.
+ *
+ * No index reads a join of `OPENJSON`, so the orders, and the equalities and ranges of numbers,
+ * booleans, null and short strings on the record itself, are written over the keys of the path
+ * instead (`keys`): scalar expressions of `JSON_QUERY` and `JSON_VALUE`, which the computed
+ * columns of an index hold (`MssqlDialect.createIndex`) and SQL Server matches by their text.
  */
 class MssqlBuilder extends SqlBuilder {
   private readonly _scopes: { readonly root: string; readonly joins: Scope }[] = [];
@@ -114,16 +134,86 @@ class MssqlBuilder extends SqlBuilder {
     );
   }
 
-  /** Missing, null, false, true, numbers, strings, arrays, objects; then the value. */
-  orderKey(path: string): string {
-    const x = this.path(path);
+  /**
+   * The rank of the JSON type (NULL when missing; null, false, true, numbers, strings, arrays,
+   * objects), the number (0 for another type) and the text (the first 250 characters of a string
+   * by code point; empty for another type), each without a join: the first character of the value
+   * in an array wrapper tells its type. A string is sorted by its first 250 characters.
+   */
+  keys(path: string): readonly string[] {
+    const root = this._scopes[this._scopes.length - 1]?.root ?? this.root;
+    const at = sqlText.jsonPath(this.segments(path));
+    const first = `SUBSTRING(CAST(JSON_QUERY(${root}, '${at}' WITH ARRAY WRAPPER) AS nvarchar(max)), 2, 1)`;
+    const value = `JSON_VALUE(${root}, '${at}' RETURNING nvarchar(max))`;
     const rank =
-      `CASE WHEN ${x}.t IS NULL THEN 0 WHEN ${x}.t = 0 THEN 1 ` +
-      `WHEN ${x}.t = 3 AND ${x}.v = 'false' THEN 2 WHEN ${x}.t = 3 THEN 3 WHEN ${x}.t = 2 THEN 4 ` +
-      `WHEN ${x}.t = 1 THEN 5 WHEN ${x}.t = 4 THEN 6 ELSE 7 END`;
-    const number = `CASE WHEN ${x}.t = 2 THEN TRY_CAST(${x}.v AS float) END`;
-    const text = `CASE WHEN ${x}.t = 1 THEN ${x}.v END COLLATE ${BINARY}`;
-    return [rank, number, text].join(ORDER_SEPARATOR);
+      `CASE WHEN ${first} = N'"' THEN ${String(RANK.string)} WHEN ${first} = N'{' THEN ${String(RANK.object)} ` +
+      `WHEN ${first} = N'[' THEN ${String(RANK.array)} WHEN ${first} = N't' THEN ${String(RANK.true)} ` +
+      `WHEN ${first} = N'f' THEN ${String(RANK.false)} WHEN ${first} = N'n' THEN ${String(RANK.null)} ` +
+      `WHEN ${first} IS NOT NULL THEN ${String(RANK.number)} END`;
+    const number = `CASE WHEN ${first} LIKE N'[-0-9]' THEN TRY_CAST(${value} AS float) ELSE 0 END`;
+    const text =
+      `CAST(CASE WHEN ${first} = N'"' THEN ${value} ELSE N'' END AS nvarchar(${String(INDEX_CHARS)})) ` +
+      `COLLATE ${BINARY}`;
+    return [rank, number, text];
+  }
+
+  /** Over the keys of the path where they answer the condition (`_keyed`), else over its join. */
+  override condition(condition: StoreCondition): string {
+    return this._keyed(condition) ?? super.condition(condition);
+  }
+
+  /**
+   * A condition on the record itself over the keys of its path, which an index of the path
+   * answers: `eq`, `in`, the ranges and `between` of numbers and of strings shorter than the text
+   * key (a longer one is cut there, so it is compared over the join), `true`, `false` and `null`.
+   * `undefined` for every other condition, and inside an `any`, whose elements are in no index.
+   */
+  private _keyed(condition: StoreCondition): string | undefined {
+    if (this._scopes.length !== 1 || this.isInline) {
+      return undefined;
+    }
+    const values = condition.values ?? [];
+    const isKeyed = (v: StoreScalar | undefined): boolean =>
+      typeof v === 'number' || (typeof v === 'string' && v.length < INDEX_CHARS);
+    const [rank = '', number = '', text = ''] = this.keys(condition.path);
+    const one = (op: string, value: StoreScalar | undefined): string => {
+      if (typeof value === 'number') {
+        return `(${rank} = ${String(RANK.number)} AND ${number} ${op} ${this.numberValue(value)})`;
+      }
+      if (typeof value === 'boolean') {
+        return `${rank} = ${String(value ? RANK.true : RANK.false)}`;
+      }
+      const start = this.param(
+        String(value),
+        (p) => `CAST(${p} AS nvarchar(${String(INDEX_CHARS)}))`,
+      );
+      return `(${rank} = ${String(RANK.string)} AND ${number} = ${NO_NUMBER} AND ${text} ${op} ${start})`;
+    };
+    const [first, second] = values;
+    const { op } = condition;
+    if (op === 'null') {
+      return `${rank} = ${String(RANK.null)}`;
+    }
+    if (op === 'true' || op === 'false') {
+      return one('=', op === 'true');
+    }
+    if (op === 'eq') {
+      return isKeyed(first) || typeof first === 'boolean' ? one('=', first) : undefined;
+    }
+    if (op === 'in') {
+      return values.length > 0 && values.every((v) => isKeyed(v) || typeof v === 'boolean')
+        ? `(${values.map((v) => one('=', v)).join(' OR ')})`
+        : undefined;
+    }
+    if (op === 'between') {
+      return isKeyed(first) && isKeyed(second) && typeof first === typeof second
+        ? `(${one('>=', first)} AND ${one('<=', second)})`
+        : undefined;
+    }
+    const compare = KEYED[op];
+    return compare !== undefined && compare !== '=' && isKeyed(first)
+      ? one(compare, first)
+      : undefined;
   }
 
   /** SQL Server has no boolean values, so no `CASE` yields a condition: a guard is an AND. */
@@ -325,11 +415,7 @@ class MssqlDialect extends SqlDialect {
 
   /** SQL Server sorts NULL first in ASC and last in DESC already. */
   order(expression: string, direction: 'asc' | 'desc'): string {
-    const suffix = direction === 'asc' ? ' ASC' : ' DESC';
-    return expression
-      .split(ORDER_SEPARATOR)
-      .map((e) => `${e}${suffix}`)
-      .join(', ');
+    return `${expression}${direction === 'asc' ? ' ASC' : ' DESC'}`;
   }
 
   /**
@@ -351,35 +437,52 @@ class MssqlDialect extends SqlDialect {
   /** The table in `sys.tables` and its indexes in `sys.indexes`, by `OBJECT_ID` of the table. */
   override schemaQuery(table: string): string {
     return (
-      `SELECT N'table' AS kind, t.name AS name FROM sys.tables t WHERE t.object_id = OBJECT_ID(N'${table}') ` +
-      `UNION ALL SELECT N'index', i.name FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'${table}') ` +
-      'AND i.name IS NOT NULL'
+      `SELECT N'table' AS kind, t.name AS name, NULL AS detail FROM sys.tables t WHERE t.object_id = OBJECT_ID(N'${table}') ` +
+      "UNION ALL SELECT N'index', i.name, (SELECT COUNT(*) FROM sys.index_columns c " +
+      'WHERE c.object_id = i.object_id AND c.index_id = i.index_id AND c.key_ordinal > 0) ' +
+      `FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'${table}') AND i.name IS NOT NULL`
     );
   }
 
   /**
-   * A computed column per field (`JSON_VALUE` of its path) and an index on them; the conditions of
-   * a partial index are left out, so it covers every record.
+   * Three computed columns per field, the keys of its path (`MssqlBuilder.keys`; `{index}_0r`,
+   * `_0n`, `_0t`: its rank, its number, its text), and an index on them. SQL Server reads an index
+   * of computed columns for a statement that writes the same expressions, which the builder does.
+   * The number is a `float`, which SQL Server indexes only when it is stored (`PERSISTED`); the
+   * other two are computed. The clustered primary key ends every index by itself. The conditions
+   * of a partial index are left out, so it covers every record.
    */
   createIndex(table: string, index: StoreIndex): readonly string[] {
     if (index.isList === true) {
       // SQL Server indexes no elements of a JSON list; the conditions read them through OPENJSON.
       return [];
     }
-    const columns = index.fields.map((f, i) => ({
-      name: `${index.name}_${String(i)}`,
-      path: sqlText.jsonPath(f.split('.')),
-    }));
+    const sql = new MssqlBuilder(this, '[value]', true);
+    const columns = index.fields.flatMap((f, i) =>
+      sql.keys(f).map((key, j) => ({
+        name: `${index.name}_${String(i)}${KEY_SUFFIXES[j] ?? ''}`,
+        key,
+        stored: KEY_SUFFIXES[j] === 'n' ? ' PERSISTED' : '',
+      })),
+    );
     return [
       ...columns.map(
         (c) =>
           `IF COL_LENGTH(N'${table}', N'${c.name}') IS NULL ALTER TABLE ${table} ADD [${c.name}] AS ` +
-          `CAST(JSON_VALUE(CAST([value] AS nvarchar(max)), '${c.path}') AS nvarchar(450))`,
+          `${c.key}${c.stored}`,
       ),
       `IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'${index.name}' AND object_id = ` +
         `OBJECT_ID(N'${table}')) CREATE INDEX [${index.name}] ON ${table} (` +
         `${columns.map((c) => `[${c.name}]`).join(', ')})`,
     ];
+  }
+
+  /**
+   * A current index of paths has three key columns per field (`sys.index_columns`); an older one
+   * had one, a computed column `{index}_0` of `JSON_VALUE`.
+   */
+  override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
+    return index.isList === true || Number(detail) === index.fields.length * KEY_SUFFIXES.length;
   }
 
   isPrimaryKey(constraint: string): boolean {

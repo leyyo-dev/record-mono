@@ -77,8 +77,13 @@ class PostgresBuilder extends SqlBuilder {
     return this.path(path);
   }
 
-  orderKey(path: string): string {
-    return this.path(path);
+  /**
+   * The `jsonb` value itself: PostgreSQL sorts and compares `jsonb` in a B-tree, so one expression
+   * is the key of the index, of the order and of `=` (`equals`, `oneOf`) and of the number ranges
+   * (`ordered`).
+   */
+  keys(path: string): readonly string[] {
+    return [this.path(path)];
   }
 
   protected isType(x: string, type: 'string' | 'number' | 'array' | 'object'): string {
@@ -118,6 +123,34 @@ class PostgresBuilder extends SqlBuilder {
           (p) => `${p}::jsonb[]`,
         );
     return `${x} = ANY(${list})`;
+  }
+
+  /**
+   * A number range compares the `jsonb` values (numbers compare as numbers there), which is what a
+   * B-tree index of the path holds; the type test keeps the other types out, wherever `jsonb`
+   * sorts them. A string range stays a comparison of the text by code point (`COLLATE "C"`):
+   * `jsonb` compares strings by the collation of the database, so no index of the value serves it.
+   */
+  protected override ordered(x: string, op: string, value: StoreScalar | undefined): string {
+    return typeof value === 'number'
+      ? `(${x} ${op} ${this._json(value)} AND ${this.isType(x, 'number')})`
+      : super.ordered(x, op, value);
+  }
+
+  /** Two `jsonb` comparisons for numbers, as `ordered`. */
+  protected override between(
+    x: string,
+    not: '' | 'NOT ',
+    low: StoreScalar | undefined,
+    high: StoreScalar | undefined,
+  ): string {
+    if (typeof low !== 'number') {
+      return super.between(x, not, low, high);
+    }
+    const inside = `${x} >= ${this._json(low)} AND ${x} <= ${this._json(high)}`;
+    return not === ''
+      ? `(${inside} AND ${this.isType(x, 'number')})`
+      : `(NOT (${inside}) AND ${this.isType(x, 'number')})`;
   }
 
   protected numberOf(x: string): string {
@@ -268,10 +301,11 @@ class PostgresDialect extends SqlDialect {
   override schemaQuery(_table: string, name: string, schema: string | undefined): string {
     const ns = schema === undefined ? 'current_schema()' : `'${schema}'`;
     return (
-      "SELECT 'table' AS kind, c.relname AS name FROM pg_catalog.pg_class c " +
+      "SELECT 'table' AS kind, c.relname AS name, NULL AS detail FROM pg_catalog.pg_class c " +
       'JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ' +
       `WHERE n.nspname = ${ns} AND c.relname = '${name}' AND c.relkind IN ('r', 'p') ` +
-      "UNION ALL SELECT 'index', i.relname FROM pg_catalog.pg_index x " +
+      "UNION ALL SELECT 'index', i.relname, pg_catalog.pg_get_indexdef(x.indexrelid) " +
+      'FROM pg_catalog.pg_index x ' +
       'JOIN pg_catalog.pg_class t ON t.oid = x.indrelid ' +
       'JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid ' +
       'JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace ' +
@@ -280,24 +314,37 @@ class PostgresDialect extends SqlDialect {
   }
 
   /**
-   * An expression index on the paths, unique when asked; the conditions of a partial index are
-   * written as literals. A record missing a field of a unique index has NULL there, which never
-   * conflicts.
+   * An expression index on the keys of the paths (`PostgresBuilder.keys`), each `ASC NULLS FIRST`
+   * as an ascending order writes it (a missing value first), unique when asked; the conditions of
+   * a partial index are written as literals. A record missing a field of a unique index has NULL
+   * there, which never conflicts. An index that is not unique ends with the `key` column:
+   * PostgreSQL keeps no primary key in an index, and a paged find orders by `paths, key`.
    */
   createIndex(table: string, index: StoreIndex): readonly string[] {
-    const sql = new PostgresBuilder(this, 'value', true);
+    const sql = new PostgresBuilder(this, '"value"', true);
     if (index.isList === true) {
       // GIN over the elements; `@>` (what intersects and includes run) uses it.
       return [
         `CREATE INDEX IF NOT EXISTS "${index.name}" ON ${table} USING GIN ((${sql.path(index.fields[0] ?? '')}) jsonb_path_ops)`,
       ];
     }
-    const fields = index.fields.map((f) => `(${sql.path(f)})`).join(', ');
+    const fields = [
+      ...index.fields.flatMap((f) => sql.keys(f)).map((k) => this.order(`(${k})`, 'asc')),
+      ...(index.unique === true ? [] : [this.quote('key')]),
+    ].join(', ');
     const where = sql.where(index.where ?? []);
     return [
       `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${index.name}" ON ${table} (${fields})` +
         (where === this.isTrue ? '' : ` WHERE ${where}`),
     ];
+  }
+
+  /**
+   * `pg_get_indexdef` of a current index of paths says `NULLS FIRST` (an older one sorted missing
+   * values last and had no key at its end); the GIN index of a list has not changed.
+   */
+  override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
+    return index.isList === true || String(detail).includes(' NULLS FIRST');
   }
 
   isPrimaryKey(constraint: string): boolean {

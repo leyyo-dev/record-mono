@@ -12,6 +12,7 @@ import { MysqlRecordStore } from '@leyyo/record-mysql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_MYSQL_HOST is set, with the other SQL_MYSQL_* keys of the
@@ -57,11 +58,38 @@ describe.skipIf(!isSet)('mysql', () => {
   recordStoreUniqueSuite(2, 5, create);
 });
 
+describe.skipIf(!isSet)('mysql indexes', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mysql',
+    target: 'MySQL 8.4 (mysql:8.4)',
+    kind: 'container',
+  });
+  // The key of a field in the index of record-mysql before record-60: its type and its text.
+  const oldKey = (path: string): string => {
+    const x = `JSON_EXTRACT(\`value\`, '$."${path}"')`;
+    return `(CAST(CONCAT(JSON_TYPE(${x}), ':', JSON_UNQUOTE(${x})) AS CHAR(255)) COLLATE utf8mb4_bin)`;
+  };
+  sqlPlanSuite({
+    create,
+    explain: async (store, sql, params) => {
+      const plan = await store.native.execute(`EXPLAIN FORMAT=TREE ${sql}`, [...params]);
+      return plan.rows.map((r) => String(r['EXPLAIN'])).join('\n');
+    },
+    analyze: (table) => [`ANALYZE TABLE ${table}`],
+    sort: /Sort/,
+    oldIndex: (table, name) => [
+      `CREATE INDEX \`${name}\` ON ${table} (${oldKey('state')}, ${oldKey('n')})`,
+    ],
+    dropIndex: (table, name) => [`DROP INDEX \`${name}\` ON ${table}`],
+  });
+});
+
 sqlSetupSuite({
   role: 'mysql',
   create: (name) => MysqlRecordStore.create(name),
   tables: ['`items`', '`docs`.`x`'],
   keyOrder: 'd.`key` ASC',
+  hasKeyInIndex: false,
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

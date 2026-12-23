@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-23)
+
+SQL record stores: one writer for a path's keys, so a declared index serves the condition and the order; a changed index definition is reported (record-60)
+
 ## 0.1.1 (2026-12-23)
 
 an ordered find with a window ends its order with the record key, so pages never skip or repeat a record (record-60)

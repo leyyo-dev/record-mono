@@ -51,7 +51,10 @@ MysqlRecordStore.create().database('main').attach(); // the record store `main`
 - Conditions use `JSON_EXTRACT` paths, `JSON_TYPE` guards, `JSON_TABLE` for `any`, `JSON_CONTAINS` /
   `JSON_OVERLAPS` for arrays and `utf8mb4_bin` for strings.
 - MySQL has no partial indexes: a unique index is a functional index whose fields are NULL outside
-  its conditions, and a field is indexed by its type and its first 255 characters.
+  its conditions, and a field is indexed by three key parts: the rank of its JSON type, its number
+  (`DOUBLE`) and the first 250 characters of its string. The finds write the same expressions,
+  so an index without conditions answers `eq`, `in`, the ranges and the order of its fields; a
+  string is sorted by its first 250 characters.
 - `.schema(...)` names another database of the server for the tables.
 - Its tests run the shared tests of `@leyyo/record-testing` when `SQL_MYSQL_HOST` is set, with
   the other `SQL_MYSQL_*` keys of `@leyyo/sql-mysql`'s config (a user that may create databases).

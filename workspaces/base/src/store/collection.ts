@@ -73,6 +73,13 @@ export interface StoreSchemaState {
   readonly hasCollection: boolean;
   /** The names of the indexes of the collection that exist; empty without the collection. */
   readonly indexes: readonly string[];
+  /**
+   * The names of the indexes given to `inspect` that exist with another definition than the store
+   * makes for them now (an index made by an older version of the store: other expressions, no key
+   * at its end). Such an index is still correct, but the statements of the store may not use it.
+   * Left out by a store that cannot compare definitions.
+   */
+  readonly changed?: readonly string[];
 }
 
 /** The fields of a record that `claimDue` reads and writes; dotted paths. */
@@ -376,9 +383,12 @@ export abstract class StoreCollection<N = unknown> {
    * What exists of the collection and its indexes, read cheaply from the database's catalog, so a
    * start can stop before the first write meets a missing table; `undefined` when the store cannot
    * tell (it makes a collection on first use, or has no cheap way to ask). Never creates anything.
+   * With `indexes` (as given to `ensureIndex`), a store that can compare definitions also says
+   * which of them exist with another definition (`StoreSchemaState.changed`); it never drops or
+   * recreates one.
    */
-  async inspect(): Promise<StoreSchemaState | undefined> {
-    return this._guarded('inspect', () => this.readSchema());
+  async inspect(indexes?: readonly StoreIndex[]): Promise<StoreSchemaState | undefined> {
+    return this._guarded('inspect', () => this.readSchema(indexes));
   }
 
   /** Reads a record. */
@@ -427,9 +437,11 @@ export abstract class StoreCollection<N = unknown> {
 
   /**
    * Reads what exists of the collection and its indexes; `undefined` by default, for a store that
-   * cannot tell. Adapters with a catalog override it.
+   * cannot tell. Adapters with a catalog override it; `indexes` are the ones whose definitions the
+   * caller wants compared (`StoreSchemaState.changed`).
    */
-  protected readSchema(): Promise<StoreSchemaState | undefined> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; adapters override it
+  protected readSchema(_indexes?: readonly StoreIndex[]): Promise<StoreSchemaState | undefined> {
     return Promise.resolve(undefined);
   }
 

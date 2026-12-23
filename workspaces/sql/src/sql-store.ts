@@ -650,7 +650,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
     // In the order of the text, for `?` placeholders; the joins of the paths come last.
     const value = query.select === undefined ? undefined : sql.select(query.select);
     const where = sql.where(query.where ?? []);
-    const paths = (query.orderBy ?? []).map((o) => d.order(sql.orderKey(o.path), o.direction));
+    const paths = (query.orderBy ?? []).map((o) => sql.order(o.path, o.direction));
     const isPaged = query.limit !== undefined || query.offset !== undefined;
     const order = paths.length > 0 && isPaged ? [...paths, this._keyOrder()] : paths;
     const statement = [
@@ -762,17 +762,29 @@ export class SqlStoreCollection extends StoreCollection<string> {
   }
 
   /** What exists of the table and its indexes, from the catalog (`SqlDialect.schemaQuery`). */
-  protected override async readSchema(): Promise<StoreSchemaState | undefined> {
-    const statement = this._dialect.schemaQuery?.(this.table, this.name, this._store.schema);
+  protected override async readSchema(
+    indexes: readonly StoreIndex[] = [],
+  ): Promise<StoreSchemaState | undefined> {
+    const d = this._dialect;
+    const statement = d.schemaQuery?.(this.table, this.name, this._store.schema);
     if (statement === undefined) {
       return undefined;
     }
     const rows = await this._run(undefined, statement);
-    const named = (kind: string): string[] =>
-      rows
-        .filter((r) => String(this._field(r, 'kind')).trim() === kind)
-        .map((r) => String(this._field(r, 'name')));
-    return { hasCollection: named('table').length > 0, indexes: named('index') };
+    const of = (kind: string): readonly Record<string, unknown>[] =>
+      rows.filter((r) => String(this._field(r, 'kind')).trim() === kind);
+    const made = new Map(
+      of('index').map((r) => [String(this._field(r, 'name')), this._field(r, 'detail')]),
+    );
+    const details = new Map([...made].map(([name, detail]) => [name.toLowerCase(), detail]));
+    // An index that exists under the name with a definition the dialect makes no more.
+    const changed = indexes
+      .filter((i) => {
+        const name = i.name.toLowerCase();
+        return details.has(name) && !d.isCurrentIndex(i, details.get(name));
+      })
+      .map((i) => i.name);
+    return { hasCollection: of('table').length > 0, indexes: [...made.keys()], changed };
   }
 
   /**
@@ -790,7 +802,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
       const sql = d.builder('d.' + d.quote('value'));
       const where = sql.where(this.claimWhere(claim));
       // The key breaks ties of the due time, so records due at once go in one order everywhere.
-      const order = `${d.order(sql.orderKey(claim.paths.due), 'asc')}, ${this._keyOrder()}`;
+      const order = `${sql.order(claim.paths.due, 'asc')}, ${this._keyOrder()}`;
       const statement = claimable({
         columns: this._columns(),
         table: this.table,
