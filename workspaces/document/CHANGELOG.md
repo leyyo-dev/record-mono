@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-24)
+
+ranges raised
+
 ## 0.1.5 (2026-12-24)
 
 a store's own abort is StoreAbortedError, mapped in the SQL and document bases (common-2070)
