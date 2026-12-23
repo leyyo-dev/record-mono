@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 (2026-12-23)
+
+ranges raised
+
 ## 0.1.8 (2026-12-23)
 
 keyset pages (after), index drift by field list, group order on every ordered or windowed group read (record-60)
