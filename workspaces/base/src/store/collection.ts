@@ -7,11 +7,9 @@ import { storeMatcher } from './matcher.ts';
 import { storePatcher } from './patcher.ts';
 import {
   storeCheck,
-  type StoreAfter,
   type StoreCondition,
   type StoreGroupQuery,
   type StoreGroupResult,
-  type StoreOrder,
   type StoreQuery,
   type StoreWhere,
 } from './query.ts';
@@ -116,13 +114,6 @@ export const STORE_MAX_CLAIM = 1000;
 
 /** How many expired records the sweep of `expire` reads at once. */
 const SWEEP_BATCH = 200;
-// A keyset page read by a store without a seek of its own: how many records more than the page
-// its first read asks for (those up to the place, with the first order value of the place), and
-// by how much the next read grows when they were not enough.
-const SEEK_SLACK = 100;
-const SEEK_GROWTH = 4;
-// A key no record needs to have: an object has it or has it not, so the two tests name every object.
-const ANY_KEY = 'k';
 /** How many times the CAS loop of `claimDue` reads again after it lost records to others. */
 const CLAIM_ROUNDS = 3;
 
@@ -276,12 +267,9 @@ export abstract class StoreCollection<N = unknown> {
    */
   async find(query: StoreQuery = {}): Promise<StoreRecord[]> {
     storeCheck.query(query);
-    const after = this.canSeekNatively ? undefined : query.after;
-    const records = await this._guarded('find', () =>
-      after === undefined ? this.readQuery(query) : this._readAfter(query, after),
-    );
+    const records = await this._guarded('find', () => this.readQuery(query));
     const select = query.select;
-    return select === undefined || (this.canSelectNatively && after === undefined)
+    return select === undefined || this.canSelectNatively
       ? records
       : records.map((r) => ({ ...r, value: storeMatcher.project(r.value, select) }));
   }
@@ -435,35 +423,10 @@ export abstract class StoreCollection<N = unknown> {
    */
   protected readonly canSelectNatively: boolean = false;
   /**
-   * Whether `readQuery` reads a keyset page itself (`StoreQuery.after`, in the database). `false`
-   * by default: the base then never hands an `after` to `readQuery`. It reads the records from
-   * the first order value of the place on, in the order of the query (one read; a larger one when
-   * the page is not full), and leaves out those up to the place: the same records as a seek, at
-   * the price of reading the records that share the first order value and come before the place.
+   * Runs a checked query: the conditions, the order (ended with the key of the record, ascending),
+   * the window, and the keyset page of `StoreQuery.after` (the records strictly after the place in
+   * that order). Every store reads the page itself; the base has no second way.
    */
-  protected readonly canSeekNatively: boolean = false;
-
-  /**
-   * An order value as the store sorts it, where two values that differ come at one place of its
-   * order; the value itself by default. A keyset page the base reads (`canSeekNatively` false)
-   * compares the place and the records by it when the record of the place is gone. MongoDB sorts
-   * a missing field as `null`.
-   */
-  protected orderValue(value: unknown): unknown {
-    return value;
-  }
-
-  /**
-   * The order of two keys as the store sorts them at the end of an ordered find, for a keyset
-   * page the base reads (`canSeekNatively` false) when the record of the place is gone: by code
-   * point, ascending, by default.
-   * @see Unicode
-   */
-  protected compareKeys(a: string, b: string): number {
-    return Buffer.compare(Buffer.from(a), Buffer.from(b));
-  }
-
-  /** Runs a checked query. */
   protected abstract readQuery(query: StoreQuery): Promise<StoreRecord[]>;
   /** Counts with checked conditions. */
   protected abstract readCount(
@@ -682,95 +645,6 @@ export abstract class StoreCollection<N = unknown> {
         },
       );
     }
-  }
-
-  /**
-   * A keyset page of a store without a seek of its own: the records from the first order value
-   * of the place on, in the order of the query, without those up to the place. One read gives the
-   * page when few records share that value before the place; else a larger read follows, again
-   * from the start, so no record that moves between two reads is skipped.
-   */
-  private async _readAfter(query: StoreQuery, after: StoreAfter): Promise<StoreRecord[]> {
-    const orderBy = query.orderBy ?? [];
-    const [first] = orderBy;
-    const { limit, select } = query;
-    const read: StoreQuery = {
-      where: [
-        ...(query.where ?? []),
-        ...(first === undefined ? [] : this._fromPlace(first, after.values[0])),
-      ],
-      orderBy,
-      ...(query.isConsistent === undefined ? {} : { isConsistent: query.isConsistent }),
-      // The order values place a record, so they are read with the selected paths.
-      ...(select === undefined
-        ? {}
-        : { select: [...new Set([...select, ...orderBy.map((o) => o.path)])] }),
-    };
-    if (limit === undefined) {
-      return this._afterPlace(await this.readQuery(read), after, orderBy);
-    }
-    for (let size = limit + SEEK_SLACK; ; size *= SEEK_GROWTH) {
-      const records = await this.readQuery({ ...read, limit: size });
-      const found = this._afterPlace(records, after, orderBy);
-      if (found.length >= limit || records.length < size) {
-        return found.slice(0, limit);
-      }
-    }
-  }
-
-  /**
-   * The records of an ordered read that come strictly after the place. Where the record of the
-   * place is among them, as it was (same order values), the ones behind it: the order of the
-   * store itself, whatever it is. Else (the record is gone, or was written) by the order values
-   * as the store sorts them (`orderValue`), and for equal ones by the keys (`compareKeys`).
-   */
-  private _afterPlace(
-    records: readonly StoreRecord[],
-    after: StoreAfter,
-    orderBy: readonly StoreOrder[],
-  ): StoreRecord[] {
-    const sortAs = (value: unknown): unknown => this.orderValue(value);
-    const at = records.findIndex(
-      (r) =>
-        r.key === after.key && storeMatcher.comparePlace(r.value, after, orderBy, sortAs) === 0,
-    );
-    if (at !== -1) {
-      return records.slice(at + 1);
-    }
-    return records.filter((r) => {
-      const order = storeMatcher.comparePlace(r.value, after, orderBy, sortAs);
-      return order > 0 || (order === 0 && this.compareKeys(r.key, after.key) > 0);
-    });
-  }
-
-  /**
-   * The conditions that leave out the records surely before a value in the order of one term:
-   * those of the value's own type that sort before it. Only a number and a string have such
-   * (`gte`, `lte`); the records of every other type stay, wherever the store sorts them, each
-   * type by the operator of `StoreCondition` that matches it alone. It only narrows the read:
-   * `_afterPlace` decides.
-   */
-  private _fromPlace(order: StoreOrder, value: unknown): StoreWhere[] {
-    if (typeof value !== 'number' && typeof value !== 'string') {
-      return [];
-    }
-    const { path } = order;
-    const one = (op: StoreCondition['op'], ...values: (string | number)[]): StoreWhere[] => [
-      values.length === 0 ? { path, op } : { path, op, values },
-    ];
-    const others: StoreWhere[][] = [
-      one('undefined'),
-      one('null'),
-      one('false'),
-      one('true'),
-      // Every string; every number (as two halves: no store has to hold the largest number).
-      ...(typeof value === 'number' ? [one('starts', '')] : [one('lt', 0), one('gte', 0)]),
-      one('empty-array'),
-      one('not-empty-array'),
-      one('exists', ANY_KEY),
-      one('not-exists', ANY_KEY),
-    ];
-    return [{ or: [one(order.direction === 'asc' ? 'gte' : 'lte', value), ...others] }];
   }
 
   private async _guarded<T>(op: string, call: () => Promise<T>): Promise<T> {

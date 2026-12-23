@@ -42,6 +42,11 @@ export interface SqlSetupTarget {
    * (Oracle keeps the expressions of an index where one statement cannot read them).
    */
   readonly hasIndexPaths: boolean;
+  /**
+   * The error of the driver for a row that does not fit the memory of a sort, when the database
+   * has one and the dialect reads again in two steps (`SqlDialect.deferred`): MySQL.
+   */
+  readonly sortOverflow?: () => unknown;
   /** Forgets the databases of `@leyyo/sql` after each test: `sqls.$testReset()`. */
   readonly resetDatabases: () => void;
 }
@@ -206,6 +211,91 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       // Neither an order nor a window: no order is promised, none is added.
       await items.aggregate(query);
       assert.doesNotMatch(order(), /g0|g1/);
+    });
+
+    test('[record-t83] an ordered find whose sort fails on a row too big for it is read again in two steps: the keys sorted alone, then the rows; no other error and no other dialect reads twice', async () => {
+      const sent: string[] = [];
+      const bound: unknown[][] = [];
+      let failures: unknown[] = [];
+      const database = {
+        isConnected: true,
+        connectionScope: 'process',
+        connect: (): Promise<void> => Promise.resolve(),
+        native: { function: (): void => undefined },
+        // The error of the driver, as it is.
+        mapError: (e: unknown): unknown => e,
+        execute(
+          sql: string,
+          params: unknown[] = [],
+        ): Promise<{ rows: readonly Record<string, unknown>[]; affected: number }> {
+          sent.push(sql);
+          bound.push(params);
+          const [failure] = failures.splice(0, 1);
+          return failure === undefined
+            ? Promise.resolve({ rows: [], affected: 0 })
+            : // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the error of a driver, as the target gives it
+              Promise.reject(failure);
+        },
+      };
+      const store = create('deferred').attach();
+      Object.defineProperty(store, 'connection', { get: () => database });
+      await store.connect();
+      const items = store.collection('items');
+      const d = store.dialect;
+      const query = {
+        where: [{ path: 'state', op: 'eq', values: ['x'] }],
+        orderBy: [
+          { path: 'rank', direction: 'desc' },
+          { path: 'name', direction: 'asc' },
+        ],
+        limit: 5,
+        offset: 10,
+      } as const;
+      // An error that is no sort overflow is thrown as it came, after one statement.
+      const other = new Error('other');
+      assert.equal(d.isSortOverflow(other), false);
+      failures = [other];
+      await assert.rejects(() => items.find(query));
+      assert.equal(sent.splice(0).length, 1);
+      bound.length = 0;
+      if (target.sortOverflow === undefined) {
+        // The database sorts big values by reference or spills them: one plain statement.
+        assert.equal(Reflect.get(d, 'deferred'), undefined);
+        return;
+      }
+      const overflow = target.sortOverflow();
+      assert.equal(d.isSortOverflow(overflow), true);
+      assert.ok(d.deferred !== undefined);
+      failures = [overflow];
+      assert.deepEqual(await items.find(query), []);
+      const [plain = '', deferred = ''] = sent.splice(0);
+      // The first try is the plain statement: the one an index answers without a sort.
+      assert.ok(plain.endsWith(`, ${target.keyOrder} LIMIT 5 OFFSET 10`), plain);
+      // The second sorts a derived table of the key and the order keys, which reads no order
+      // itself, and joins the rows to it: the same conditions, the same parameters.
+      const table = target.tables[0];
+      const keysOf = [...d.builder(`d.${d.quote('value')}`).keys('rank')];
+      const inner = deferred.slice(deferred.indexOf('(SELECT '), deferred.indexOf(') s '));
+      assert.ok(inner.startsWith(`(SELECT d.${d.quote('key')} AS k, ${keysOf[0] ?? ''} AS o0, `));
+      assert.equal(count(inner, ' ORDER BY '), 0, deferred);
+      assert.equal(count(deferred, ` FROM ${table} d`), 1, deferred);
+      assert.equal(count(deferred, ` ${table} d ON d.${d.quote('key')} = s.k `), 1, deferred);
+      const terms = keysOf.length;
+      const order = [
+        ...Array.from({ length: terms }, (_v, i) => `s.o${String(i)} DESC`),
+        ...Array.from({ length: terms }, (_v, i) => `s.o${String(terms + i)} ASC`),
+        's.k ASC',
+      ].join(', ');
+      assert.ok(deferred.endsWith(` ORDER BY ${order} LIMIT 5 OFFSET 10`), deferred);
+      assert.deepEqual(bound[1], bound[0]);
+      // Without an order nothing is sorted, so nothing is read again.
+      failures = [overflow];
+      await assert.rejects(() => items.find({ where: query.where, limit: 5 }));
+      assert.equal(sent.splice(0).length, 1);
+      // The second try failing is the failure of the find.
+      failures = [overflow, overflow];
+      await assert.rejects(() => items.find(query));
+      assert.equal(sent.splice(0).length, 2);
     });
 
     test('[record-t76] a page by after compares the keys the order sorts by and the key column last, its parameters in the order of the text', async () => {

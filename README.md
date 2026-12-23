@@ -117,18 +117,20 @@ for (;;) {
   bound (its missing values come last, which no single range names): the index still gives the
   order, and the rows before the place are filtered.
 - The stores on `@leyyo/document` (MongoDB, Couchbase, Cosmos DB, CouchDB, DynamoDB, Firestore,
-  and `DocumentRecordStore` of any other) have no `after` in the query of the document layer, and
-  no condition on the key. The base reads for them: the ordered records from the first order
-  value of the place on (a number or a string; no bound for a missing value, `null`, a boolean,
-  a list or an object), `limit` + 100 of them and four times as many while the place is not
-  passed, and drops the records up to the place. The answer is the same; the cost grows with the
-  records that share the first order value of the place, and with all the records before it when
-  that value is missing or `null`. The record of the place is found by its key where it is still
-  there. Where it is gone, the place is found by the order values (missing, `null`, `false`,
-  `true`, numbers, strings, lists, objects; on MongoDB a missing field and `null` are one place)
-  and the key by code point: with values of several types at one order field, on a store that
-  sorts the types in another order, records next to such a place can be skipped or read twice.
-  Keep one type per order field there.
+  and `DocumentRecordStore` of any other) hand the place to the document layer (`after` of its
+  `find`, `@leyyo/document` 2.0.47 and later), whose key is the key of the record: MongoDB and
+  Couchbase compare the place in the query, Firestore reads from a cursor on a query it sorts
+  itself, Cosmos DB compares it in the statement of a query it sorts itself, and DynamoDB and
+  CouchDB, which sort nothing in the database, compare it in the scan the layer sorts. What each
+  costs, and where the layer reads past the place instead (a place with a list or an object on
+  MongoDB and Cosmos DB, an inequality on another field on Firestore), is in the README of
+  `@leyyo/document`, "Keyset pages". On MongoDB a missing field and `null` are one place of the
+  order. On Firestore a query it sorts itself ends with the key in the direction of the last
+  order term (Firestore's own rule), so after a descending last term the records of equal order
+  values come by their key descending, in a find and in its pages alike; the pages still hold
+  every record once.
+- Every store reads the page itself: a store of your own (`StoreCollection.readQuery`) gets the
+  `after` of the query and answers the records strictly after it.
 
 ### Groups
 
@@ -173,6 +175,31 @@ place in each driver, so the planner of the database matches them.
   Oracle a number is compared as a double (`1` and `1.0` are one value, and integers beyond 2^53
   that share a double are one value), on SQLite by its value; on MySQL a unique text is its first
   250 characters. Keep a big integer that must be unique as a string.
+- Records with big values (a chunk of an upload, a mebibyte in a field). An ordered read never
+  fails for their size, and where the index gives the order nothing is sorted. Where the database
+  sorts (a descending order, an order no index has, or a table the planner would rather scan: a
+  new one without statistics, or a condition most of its records match), what the sort holds
+  differs:
+
+  | Store      | A sort of records with big values                                                                                                                                     |
+  | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | PostgreSQL | holds the row with a pointer to the value (TOAST); the value is read for the rows of the answer                                                                       |
+  | MySQL      | holds the whole rows, the `JSON` value too (since 8.0.20), and fails with error 1038 on a row that does not fit `sort_buffer_size`; the store then reads in two steps |
+  | SQL Server | never failed here (40 records of a mebibyte, sorted both ways); what its sort holds was not looked at                                                                 |
+  | Oracle     | never failed here (the same records, sorted both ways); what its sort holds was not looked at                                                                         |
+  | SQLite     | holds the rows in its temporary B-tree, in memory or in its temporary file                                                                                            |
+
+  On MySQL the first try is always the plain statement, the one an index answers a page at a
+  time. When it fails with "Out of sort memory" (`ER_OUT_OF_SORTMEMORY`), the same find is sent
+  again as one statement of two steps: the key and the order keys of every record that matches
+  in a derived table, that table sorted and cut to the window, and the records joined to it by
+  their key. So the sort holds keys alone, and the price is a read of every matching record
+  before the window, once more than the failed try. A `select` of small fields does not spare
+  the first try: MySQL sorts the columns the statement reads, not the ones it answers. A claim
+  (`claimDue`) whose sort fails the same way is done by compare-and-set over such a read. To
+  keep the first try from failing, declare the index of the condition and the order and read
+  ascending, or raise `sort_buffer_size` of the server above the biggest record.
+
 - A descending order (`n DESC`, then the key ascending), of a page or of a find without a
   window, reads the index backward on PostgreSQL and sorts only the ties (incremental sort);
   SQLite sorts the ties too, the other databases sort the matching records, because the key term

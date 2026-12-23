@@ -4,6 +4,7 @@ import {
   SqlBuilder,
   SqlDialect,
   type SqlClaimParts,
+  type SqlDeferredParts,
   SqlRecordStore,
   SqlRecordStoreSetup,
   type SqlRecordStoreOptions,
@@ -22,6 +23,11 @@ const NUMBER_NAMES = ['INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL'] as con
 const NUMBER_TYPES = `(${NUMBER_NAMES.map((n) => `'${n}'`).join(', ')})`;
 // The error number of an index name that exists already (ER_DUP_KEYNAME).
 const DUP_KEYNAME = 1061;
+// The error number of a row that does not fit the sort buffer (ER_OUT_OF_SORTMEMORY).
+const OUT_OF_SORTMEMORY = 1038;
+// The limit of a statement without one: MySQL takes an OFFSET only after a LIMIT, and merges no
+// derived table that has a LIMIT.
+const NO_LIMIT = '18446744073709551615';
 // The longest text of a field in an index, in characters: three fields (each a rank, a number and
 // this text) fit the 3072 bytes of an InnoDB index.
 const INDEX_CHARS = 250;
@@ -288,6 +294,29 @@ class MysqlDialect extends SqlDialect {
     return `SELECT ${p.columns} FROM ${p.table} d${p.from} WHERE ${p.where} ORDER BY ${p.order} LIMIT ${String(p.limit)} FOR UPDATE SKIP LOCKED`;
   }
 
+  /**
+   * MySQL packs a `JSON` column into the rows of a sort (since 8.0.20; before, such a sort held
+   * row ids), so the sort is done on a derived table `s` that holds no value: the key (`k`) and
+   * the order keys (`o0`, `o1`, ...) of the rows that match. Its `LIMIT` keeps MySQL from merging
+   * it into the outer query, where the sort would be on the table again; `STRAIGHT_JOIN` keeps
+   * `s` first, so it is sorted before the rows are read by their primary key.
+   */
+  override deferred(p: SqlDeferredParts): string {
+    const selected = ['d.`key` AS k', ...p.keys.map((k, i) => `${k.expression} AS o${String(i)}`)];
+    const order = [...p.keys.map((k, i) => this.order(`s.o${String(i)}`, k.direction)), 's.k ASC'];
+    const window = this.window(p.limit, p.offset);
+    return (
+      `SELECT ${p.columns} FROM (SELECT ${selected.join(', ')} FROM ${p.table} d${p.from} ` +
+      `WHERE ${p.where} LIMIT ${NO_LIMIT}) s STRAIGHT_JOIN ${p.table} d ON d.\`key\` = s.k ` +
+      `ORDER BY ${order.join(', ')}${window === '' ? '' : ` ${window}`}`
+    );
+  }
+
+  /** Whether the error, or one of its causes, is MySQL's ER_OUT_OF_SORTMEMORY. */
+  override isSortOverflow(e: unknown): boolean {
+    return this._hasErrno(e, OUT_OF_SORTMEMORY);
+  }
+
   /** MySQL's single-table DELETE takes no alias before 8.0.16; the multi-table form always does. */
   override deleteWhere(table: string, where: string, from = ''): string {
     return `DELETE d FROM ${table} d${from} WHERE ${where}`;
@@ -303,7 +332,7 @@ class MysqlDialect extends SqlDialect {
       return '';
     }
     // MySQL takes an OFFSET only after a LIMIT.
-    const rows = limit === undefined ? '18446744073709551615' : String(limit);
+    const rows = limit === undefined ? NO_LIMIT : String(limit);
     return `LIMIT ${rows}${offset === undefined ? '' : ` OFFSET ${String(offset)}`}`;
   }
 
@@ -399,6 +428,11 @@ class MysqlDialect extends SqlDialect {
 
   /** Whether the error, or one of its causes, is MySQL's ER_DUP_KEYNAME. */
   override isExistingIndex(e: unknown): boolean {
+    return this._hasErrno(e, DUP_KEYNAME);
+  }
+
+  /** Whether the error, or one of its causes, has the MySQL error number. */
+  private _hasErrno(e: unknown, number: number): boolean {
     const seen = new Set<unknown>();
     const queue: unknown[] = [e];
     while (queue.length > 0) {
@@ -412,7 +446,7 @@ class MysqlDialect extends SqlDialect {
         cause?: unknown;
         $causes?: unknown;
       };
-      if (errno === DUP_KEYNAME) {
+      if (errno === number) {
         return true;
       }
       queue.push(cause, ...(Array.isArray($causes) ? ($causes as unknown[]) : []));

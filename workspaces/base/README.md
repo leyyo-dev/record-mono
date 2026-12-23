@@ -238,8 +238,9 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
   order of the query; only with an `orderBy`, never with an `offset`
   (`leyyo.record.store.invalid-after`). A loop over a set that changes while it is read pages so:
   a record that leaves an earlier page moves nothing. The SQL stores seek in the statement; the
-  stores on `@leyyo/document` read from the place's first order value on and drop the records up
-  to it (the README of the repository, "Keyset pages"; record-t64, record-t73, record-t74).
+  stores on `@leyyo/document` hand the place to the document layer, which seeks where the
+  database can (the README of the repository, "Keyset pages"; record-t64, record-t73,
+  record-t74). A store of your own gets `after` in `readQuery` and answers it itself.
 - **A time the caller gives.** A store whose contract passes the time in (a sender's round read
   from `now()` once, a purge before a given time) gives it as `now` to `claimDue` and `expire`;
   `expire({ field })` removes by an indexed time field that is no TTL, so those records never read

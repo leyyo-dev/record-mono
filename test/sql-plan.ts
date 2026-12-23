@@ -2,7 +2,14 @@
 // store writes, and what it says of an index made with an older definition.
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { storeMatcher, type StoreCollection, type StoreIndex } from '@leyyo/record';
+import {
+  storeMatcher,
+  type StoreCollection,
+  type StoreIndex,
+  type StoreOrder,
+  type StoreQuery,
+  type StoreRecord,
+} from '@leyyo/record';
 import type { RecordStoreSuiteFactory, RecordStoreSuiteTarget } from '@leyyo/record-testing';
 import { SqlRecordStore, SqlStoreCollection } from '@leyyo/record-sql';
 
@@ -15,6 +22,13 @@ const COMMON_EVERY = 10;
 const RARE_EVERY = 200;
 // Makes a record as wide as a real one, so the table has many pages.
 const PAD = 'p'.repeat(200);
+
+// A value as big as a chunk of an upload: a mebibyte, which no sort buffer of a default setup holds.
+const BIG = 'b'.repeat(1024 * 1024);
+// How many records have it, and how many small ones stand beside them.
+const BIG_ROWS = 40;
+// Of this many order values, so several records share each and the key decides among them.
+const BIG_TIES = 10;
 
 /** Whether a store is a SQL record store, of any driver. */
 const isSqlStore = (store: unknown): store is SqlRecordStore => store instanceof SqlRecordStore;
@@ -238,6 +252,157 @@ export function sqlPlanSuite(target: SqlPlanTarget): void {
           (await collection.find({ where, orderBy, limit: 20, after })).map((r) => r.key),
           (await collection.find({ where, orderBy, limit: 20, offset: 40 })).map((r) => r.key),
         );
+      },
+      PLAN_MS,
+    );
+  });
+
+  describe('ordered reads of records with big values', () => {
+    let big: RecordStoreSuiteTarget | undefined;
+    let records: StoreCollection;
+    const at = (i: number): number => (i * 7) % BIG_TIES;
+    const keyOf = (i: number): string => `big-${String(i).padStart(3, '0')}`;
+    /** The keys of the big records in an order of `at` (or `n`), then the key ascending. */
+    const expected = (direction: 'asc' | 'desc'): string[] =>
+      Array.from({ length: BIG_ROWS }, (_v, i) => i)
+        .sort((a, b) => (direction === 'asc' ? at(a) - at(b) : at(b) - at(a)) || a - b)
+        .map(keyOf);
+    const keys = (found: readonly StoreRecord[]): string[] => found.map((r) => r.key);
+    // `group` and `at` are in the declared index; `other` and `n` hold the same values without one.
+    const indexed = (direction: 'asc' | 'desc'): Pick<StoreQuery, 'where' | 'orderBy'> => ({
+      where: [{ path: 'group', op: 'eq', values: ['big'] }],
+      orderBy: [{ path: 'at', direction }],
+    });
+    const bare = (direction: 'asc' | 'desc'): Pick<StoreQuery, 'where' | 'orderBy'> => ({
+      where: [{ path: 'other', op: 'eq', values: ['big'] }],
+      orderBy: [{ path: 'n', direction }],
+    });
+    /** Every page of `size` by `after`, until one comes short. */
+    const pagesOf = async (
+      query: Pick<StoreQuery, 'where' | 'orderBy' | 'select'>,
+      size: number,
+    ): Promise<StoreRecord[]> => {
+      const orderBy: readonly StoreOrder[] = query.orderBy ?? [];
+      const found: StoreRecord[] = [];
+      for (;;) {
+        const last = found.at(-1);
+        const page = await records.find({
+          ...query,
+          limit: size,
+          ...(last === undefined ? {} : { after: storeMatcher.position(last, orderBy) }),
+        });
+        found.push(...page);
+        if (page.length < size) {
+          return found;
+        }
+      }
+    };
+    /**
+     * The whole read, a window and the pages by `after` of a query, in both directions; how many
+     * records the whole reads gave.
+     */
+    const reads = async (
+      query: (direction: 'asc' | 'desc') => Pick<StoreQuery, 'where' | 'orderBy'>,
+    ): Promise<number> => {
+      let read = 0;
+      for (const direction of ['asc', 'desc'] as const) {
+        const order = expected(direction);
+        const whole = await records.find(query(direction));
+        assert.deepEqual(keys(whole), order);
+        // The values come whole.
+        assert.ok(whole.every((r) => String(r.value['bytes']).length === BIG.length));
+        assert.deepEqual(
+          keys(await records.find({ ...query(direction), limit: 7, offset: 5 })),
+          order.slice(5, 12),
+        );
+        assert.deepEqual(keys(await records.find({ ...query(direction), limit: 3 })), [
+          ...order.slice(0, 3),
+        ]);
+        assert.deepEqual(keys(await pagesOf(query(direction), 9)), order);
+        read += whole.length;
+      }
+      return read;
+    };
+
+    beforeAll(async () => {
+      big = await target.create(`big_${String(process.pid)}_${String(Date.now())}`);
+      records = big.collection;
+      await records.ensureIndex({ name: 'ix_big_group_at', fields: ['group', 'at'] });
+      // No statistics are gathered: a table as a service leaves it.
+      for (let i = 0; i < BIG_ROWS; i++) {
+        await records.insert(keyOf(i), {
+          group: 'big',
+          other: 'big',
+          at: at(i),
+          n: at(i),
+          dueAt: at(i),
+          bytes: BIG,
+        });
+        await records.insert(`small-${String(i).padStart(3, '0')}`, {
+          group: 'small',
+          other: 'small',
+          at: at(i),
+          n: at(i),
+        });
+      }
+    }, PLAN_MS);
+
+    afterAll(async () => {
+      if (big === undefined) {
+        return;
+      }
+      await big.dispose?.();
+      await big.collection.store.close();
+    }, PLAN_MS);
+
+    test(
+      '[record-t79] records of a mebibyte each are read in the order of a declared index: ascending and descending, whole, by a window and by after',
+      async () => {
+        assert.equal(await reads(indexed), 2 * BIG_ROWS);
+      },
+      PLAN_MS,
+    );
+
+    test(
+      '[record-t80] records of a mebibyte each are read in an order no index has: ascending and descending, whole, by a window and by after',
+      async () => {
+        assert.equal(await reads(bare), 2 * BIG_ROWS);
+      },
+      PLAN_MS,
+    );
+
+    test(
+      '[record-t81] an ordered read that selects the small fields of records of a mebibyte gives them in the order, with an index and without',
+      async () => {
+        for (const query of [indexed, bare]) {
+          for (const direction of ['asc', 'desc'] as const) {
+            const select = ['at', 'n'];
+            const found = await records.find({ ...query(direction), select });
+            assert.deepEqual(keys(found), expected(direction));
+            assert.ok(found.every((r) => r.value['bytes'] === undefined));
+            assert.deepEqual(
+              keys(await pagesOf({ ...query(direction), select }, 9)),
+              expected(direction),
+            );
+          }
+        }
+      },
+      PLAN_MS,
+    );
+
+    test(
+      '[record-t82] a claim of records of a mebibyte each takes the earliest due first',
+      async () => {
+        const claimed = await records.claimDue({
+          paths: { due: 'dueAt', token: 'claimToken', until: 'claimUntil' },
+          now: 1_000,
+          token: 'claimer',
+          until: 2_000,
+          limit: 6,
+        });
+        assert.deepEqual(keys(claimed), expected('asc').slice(0, 6));
+        assert.ok(claimed.every((r) => r.value['claimToken'] === 'claimer'));
+        assert.ok(claimed.every((r) => String(r.value['bytes']).length === BIG.length));
       },
       PLAN_MS,
     );

@@ -218,20 +218,24 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     there). SQLite: the index, no temporary B-tree. SQL Server and Oracle were not run; their
     statements are checked on the fake database only (`record-t76`), and `record-t77` asserts
     the plan on each server when it runs.
-  - The document layer has no `after` and no condition on the key (`DocumentQuery` of
-    `@leyyo/document`), so the stores on it cannot write the page. They are not refused: the
-    base answers for every store that leaves `canSeekNatively` false (`StoreCollection.find`,
-    `_readAfter`): an ordered read narrowed to the records at or after the first order value of
-    the place where that is a number or a string (`gte` / `lte`, joined in an `or` with the
-    records of every other type, wherever the store sorts them), `limit` + 100 rows, times four
-    while the place is not passed, the records up to the place dropped in the process. The
-    record of the place is found by its key and its order values where it is still there, so
-    the store's own order decides; else by `storeMatcher.comparePlace` (the order of the memory
-    store) over `orderValue` (MongoDB: a missing field is `null`) and `compareKeys` (code
-    point). What is missing for a real seek there: `after` (or a condition on the key) on
-    `DocumentQuery`, in document-mono. Firestore sorts its keys in the direction of the last
-    order term; its pages passed the shared tests on the emulator, where the record of the place
-    was found or the last term was ascending.
+  - The document layer had no `after` then, and the base answered for the stores on it by an
+    ordered read past the place (`canSeekNatively`, `_readAfter`, `orderValue`, `compareKeys`).
+    Since `@leyyo/document` 2.0.47 (the floor of the workspaces, the same day) `DocumentQuery`
+    has `after`, in the shape of `StoreAfter`, and `DocumentStoreCollection.readQuery` hands the
+    query over whole: the key of a record is the key of its document in every store on the layer
+    (`DocumentStoreCollection` passes keys through; no adapter of this repo changes one). That
+    base path had no store left (the memory store and the SQL stores read the page themselves)
+    and was removed with its four members, not deprecated: `StoreCollection.readQuery` now gets
+    every `after`, and a store of its own answers it. Decided by proposal, by the session that
+    works the todo, not by the user yet. The order: the layer ends an order with the key
+    ascending on MongoDB (`_id`), Couchbase (`META().id`), Cosmos DB and the scan path (CouchDB,
+    DynamoDB), as this layer promises. Firestore's native order ends with the document id in the
+    direction of the last order term, so a descending last term gives ties by key descending
+    there; that was so before `after` (a find without a window too), the cursor follows the same
+    written order, so the pages are whole, and the README says it. Run with it: `record-t73`,
+    `record-t74`, `record-t75` on MongoDB, Couchbase, CouchDB, the Firestore emulator and
+    DynamoDB Local; `record-t64` where the store runs it. Cosmos DB was not run (no
+    emulator started).
   - Index drift: `SqlDialect.isCurrentIndex(index, detail)` now compares the field list with
     what `schemaQuery` reads of the catalog. PostgreSQL: the paths in `pg_get_indexdef`
     (`#> '{a,b}'`) in order, `, key)` at the end of an index that is not unique,
@@ -255,6 +259,73 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     (`hasGroupOrder` there), which the document-backed stores get from the layer: the lock file
     moved to `@leyyo/document` 2.0.46 and its drivers for it, and the ranges of the workspaces
     (`^2.0.34`, `^2.0.24`) still admit a version without the rule.
+
+- Ordered reads of records with big values (decided 2026-12-23; decided by proposal, by the
+  session that works the todo, not by the user yet). Found by file-mono on MySQL 8.4: the links
+  of an upload of 40 chunk records of a mebibyte, `uploadId = ?` ordered by `startBytes` with the
+  index `(uploadId, startBytes)` declared, ended with `ER_OUT_OF_SORTMEMORY` (1038).
+  - The cause, by plan on ly-mysql (MySQL 8.4.13, `sort_buffer_size` 262144, the store's own
+    statement; `R`, `N`, `T` stand for the rank, number and text key of a path):
+    - The index does give the order, the key term and the `utf8mb4` literals included: with
+      other uploads in the table, `Index lookup on d using upload (R(uploadId)=4,
+N(uploadId)=0E0, T(uploadId)='u1')` under the filter of the exact condition, no `Sort`,
+      40 records of a mebibyte in 200 ms; a page by `after` is `Index range scan on d using
+upload over (...)`, no `Sort`.
+    - The planner decides, though. With one upload in a new table (no `ANALYZE`; every record
+      matches) it was `Sort: R(startBytes), N(startBytes), T(startBytes), d.key` over `Table
+scan on d`, with the index declared and current, for the whole read, a `LIMIT` and a page
+      by `after` alike. That is file-mono's case. A descending order sorts always (`Sort ... DESC
+..., d.key` over the index lookup), an order without an index too.
+    - A sort there fails on such rows. MySQL's release notes of 8.0.20: before, a `JSON` column
+      in the payload made a sort hold row ids; since then it is packed into the sort buffer with
+      the row, and "it is now possible for Out of memory errors to occur when trying to sort
+      rows containing very large (multi-megabyte) JSON" values, "compensated for ... by
+      increasing the value of the sort_buffer_size". What the sort holds is every column the
+      query block reads of the table, not the ones it answers: `SELECT d.key ... ORDER BY` of
+      the same conditions failed the same way, as did a `select` of two small fields, and a
+      derived table that orders and limits the keys inside (the first shape tried here: "select
+      the keys ordered and windowed, join back") failed in its own sort, because its conditions
+      and order keys read `value`.
+  - Weighed: (a) nothing can make the planner take the index (the store does not know the
+    indexes when it writes a find, and a hint would be wrong where the index is missing);
+    (b) always two steps: the keys of every match in a derived table without an order, sorted
+    outside, joined back. It never fails, and never streams a page off the index: a page of 20 of
+    100 000 matches would read them all, which gives up record-60's plans on MySQL
+    (`record-t70`, `record-t77`); (c) the plain statement first, and the two steps when it fails
+    with 1038. Taken: (c). The error means exactly "a row did not fit the sort", it comes in a
+    few milliseconds (1 to 6 ms here), and every read that works today keeps its plan.
+  - The statement of the second try (`SqlDialect.deferred`, MySQL only; `isSortOverflow` tells
+    the error by its number in the cause chain): `SELECT columns FROM (SELECT d.key AS k, keys AS
+o0.. FROM t d WHERE conditions LIMIT 18446744073709551615) s STRAIGHT_JOIN t d ON d.key = s.k
+ORDER BY s.o0.., s.k ASC LIMIT .. OFFSET ..`. The inner `LIMIT` keeps MySQL from merging the
+    derived table (merged, the sort is on the table again and failed); `STRAIGHT_JOIN` keeps `s`
+    first. Its plan: `Limit` over `Nested loop inner join` of `Sort` over `Table scan on s`
+    (`Materialize` of the index lookup or the table scan) and `Single-row index lookup on d
+using PRIMARY`. The conditions, the keyset condition and the parameters are those of the
+    plain statement, from the same builder (`_readStatement`).
+  - Measured on ly-mysql, 40 records of a mebibyte of one group (average of four reads): the
+    whole read off the index 202 ms plain; the same records descending, which failed before,
+    208 ms (the failed try and the two steps); a page of 10 off the index 52 ms, descending
+    57 ms, without an index 56 to 63 ms; a `select` of small fields 3 ms off the index, 6 to
+    10 ms in two steps. The transfer of the values is the cost; the second read of the rows is
+    not seen in it.
+  - A claim (`claimable`: `ORDER BY due, key LIMIT n FOR UPDATE SKIP LOCKED`) sorts the same
+    way. The two steps would have to lock every due row in the derived table, so a claim that
+    fails with 1038 is rolled back and done by the CAS loop of `StoreCollection`, whose read is
+    the find above (`record-t82`).
+  - The other SQL stores, the same 40 records, the plain statement (`record-t79` to
+    `record-t82` on each; no dialect but MySQL has `deferred`): PostgreSQL 16 sorts tuples that
+    hold a TOAST pointer of the value and never failed (the three reads of `record-t80`,
+    ascending and descending, whole, windows and pages: 1.6 s); SQLite never failed (1.0 s);
+    SQL Server 2025 (emulated amd64) never failed (2.1 s) and Oracle 23 Free never failed (1.3 s); one run each, and only the outcome and the time were taken there, not the plan or what the sort holds. MySQL with the two steps: 1.1 s.
+  - Tests: `record-t79` (declared index), `record-t80` (no index), `record-t81` (a `select` of
+    small fields), `record-t82` (a claim), on the database of every SQL store, in the suite of
+    the plan tests (`test/sql-plan.ts`), with no statistics gathered; `record-t83` on the fake
+    database (`test/sql-setup.ts`): the second statement, when it is sent and when not. On the
+    code before, the five failed on MySQL 8.4.
+  - Left: file-mono reads an upload of fewer than 1000 chunk records without an order and sorts
+    the links in the process, for this defect; it may read every upload in ordered pages now.
+    `ANALYZE TABLE` would spare MySQL the failed try on a new table; the store runs none.
 
 ## Tests
 

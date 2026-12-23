@@ -337,8 +337,6 @@ export class MemoryRecordStore extends RecordStore<Data> {
 
 /** A collection of `MemoryRecordStore`. */
 export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> {
-  /** A keyset page is cut of the sorted records here (`readQuery`). */
-  protected override readonly canSeekNatively: boolean = true;
   private readonly _store: MemoryRecordStore;
 
   /** Takes the store and the name. */

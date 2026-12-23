@@ -108,6 +108,12 @@ sqlSetupSuite({
         .join(','),
     ].join('|'),
   hasIndexPaths: true,
+  // ER_OUT_OF_SORTMEMORY, as mysql2 throws it.
+  sortOverflow: () =>
+    Object.assign(new Error('Out of sort memory, consider increasing server sort buffer size'), {
+      code: 'ER_OUT_OF_SORTMEMORY',
+      errno: 1038,
+    }),
   resetDatabases: () => {
     sqls.$testReset();
   },

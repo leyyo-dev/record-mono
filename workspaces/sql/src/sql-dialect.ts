@@ -13,6 +13,27 @@ export interface SqlClaimParts {
   readonly limit: number;
 }
 
+/** A key an order sorts by (`SqlBuilder.keys` of a path), with the direction of its path. */
+export interface SqlOrderKey {
+  readonly expression: string;
+  readonly direction: 'asc' | 'desc';
+}
+
+/** The parts of an ordered read in two steps (`SqlDialect.deferred`), each as SQL text. */
+export interface SqlDeferredParts {
+  /** The columns of the answer, read of the table `d`. */
+  readonly columns: string;
+  readonly table: string;
+  /** The joins of the paths, after the table. */
+  readonly from: string;
+  readonly where: string;
+  /** The keys the order sorts by, before the key of the record (ascending, always last). */
+  readonly keys: readonly SqlOrderKey[];
+  /** The limit and the offset of the query, when it has them. */
+  readonly limit: number | undefined;
+  readonly offset: number | undefined;
+}
+
 /**
  * What differs between SQL databases for a record store: names, placeholders, the JSON type, row
  * locks, windows, tables and indexes, and how a broken key is told. Each adapter gives one.
@@ -83,6 +104,26 @@ export abstract class SqlDialect {
    * whose database cannot leaves it out, so claims fall back to a CAS loop.
    */
   claimable?(parts: SqlClaimParts): string;
+
+  /**
+   * An ordered read in two steps of one statement, for a database whose sort holds the whole rows
+   * and fails on big ones (`isSortOverflow`): the key of the record and the order keys of every
+   * row that matches, in a derived table that is not sorted where the values are read; that table
+   * sorted and windowed, then joined to the table `d` for the `columns`, in that order. So the
+   * sort holds keys alone, whatever the size of a value. It reads every row that matches before
+   * the window, so it is only the second try of an ordered read that failed
+   * (`SqlStoreCollection.readQuery`). A dialect whose database sorts big values by reference, or
+   * spills them to disk, leaves it out.
+   */
+  deferred?(parts: SqlDeferredParts): string;
+
+  /**
+   * Whether the error says that a row did not fit the memory of a sort (MySQL's
+   * `ER_OUT_OF_SORTMEMORY`), so the read is tried again as `deferred`; false by default.
+   */
+  isSortOverflow(e: unknown): boolean {
+    return e === undefined;
+  }
 
   /**
    * `DELETE` of the rows of `table AS d` that match `where`; `from` is the builder's `from()`, the

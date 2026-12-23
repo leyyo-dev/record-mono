@@ -424,8 +424,6 @@ class SqlStoreTransaction implements StoreTransaction {
 export class SqlStoreCollection extends StoreCollection<string> {
   /** `select` is built in the query (`SqlBuilder.select`), so only the paths cross the network. */
   protected override readonly canSelectNatively: boolean = true;
-  /** A keyset page is a condition of the statement (`SqlBuilder.after`). */
-  protected override readonly canSeekNatively: boolean = true;
   private readonly _store: SqlRecordStore;
 
   /**
@@ -649,8 +647,45 @@ export class SqlStoreCollection extends StoreCollection<string> {
    * without an `orderBy` gets no order, with a window or without: no sort is added to it. A keyset
    * page (`after`) adds the condition of the rows after the place, over the same keys and the key
    * column (`SqlBuilder.after`).
+   *
+   * Where the database holds whole rows in a sort and fails on a row too big for it (MySQL, a
+   * value of about a mebibyte), the ordered read is tried again in two steps of one statement
+   * (`SqlDialect.deferred`): the first try stays the plain statement, because it is the one an
+   * index answers without a sort, a page at a time.
    */
   protected async readQuery(query: StoreQuery): Promise<StoreRecord[]> {
+    const plain = this._readStatement(query, false);
+    let rows: readonly Record<string, unknown>[];
+    try {
+      rows = await this._run(undefined, plain.statement, plain.parameters);
+    } catch (e) {
+      if (!this._isDeferrable(query, e)) {
+        throw e;
+      }
+      // The database sorted whole rows and one did not fit: the keys sorted alone, then the rows.
+      const deferred = this._readStatement(query, true);
+      rows = await this._run(undefined, deferred.statement, deferred.parameters);
+    }
+    return rows.map((r) => this._record(r));
+  }
+
+  /**
+   * Whether an ordered read that failed with `e` is tried again in two steps: the dialect has
+   * `deferred` and says the error is a row too big for its sort (`SqlDialect.isSortOverflow`).
+   */
+  private _isDeferrable(query: Pick<StoreQuery, 'orderBy'>, e: unknown): boolean {
+    const d = this._dialect;
+    return (query.orderBy ?? []).length > 0 && d.deferred !== undefined && d.isSortOverflow(e);
+  }
+
+  /**
+   * The statement of `readQuery` with its parameters: the plain `SELECT ... ORDER BY`, or the two
+   * steps of the dialect (`SqlDialect.deferred`) for an ordered query when `isDeferred`.
+   */
+  private _readStatement(
+    query: StoreQuery,
+    isDeferred: boolean,
+  ): { statement: string; parameters: readonly unknown[] } {
     const d = this._dialect;
     const sql = d.builder('d.' + d.quote('value'));
     // In the order of the text, for `?` placeholders; the joins of the paths come last.
@@ -661,7 +696,23 @@ export class SqlStoreCollection extends StoreCollection<string> {
       query.after === undefined
         ? matched
         : `${matched} AND ${sql.after(query.orderBy ?? [], query.after, `d.${d.quote('key')}`)}`;
-    const paths = (query.orderBy ?? []).map((o) => sql.order(o.path, o.direction));
+    const orderBy = query.orderBy ?? [];
+    const deferred = d.deferred?.bind(d);
+    if (isDeferred && deferred !== undefined) {
+      const statement = deferred({
+        columns: this._columns(value),
+        table: this.table,
+        from: sql.from(),
+        where,
+        keys: orderBy.flatMap((o) =>
+          sql.keys(o.path).map((expression) => ({ expression, direction: o.direction })),
+        ),
+        limit: query.limit,
+        offset: query.offset,
+      });
+      return { statement, parameters: sql.parameters };
+    }
+    const paths = orderBy.map((o) => sql.order(o.path, o.direction));
     const order = paths.length > 0 ? [...paths, this._keyOrder()] : paths;
     const statement = [
       `SELECT ${this._columns(value)} FROM ${this.table} d${sql.from()} WHERE ${where}`,
@@ -670,8 +721,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
     ]
       .filter((p) => p !== '')
       .join(' ');
-    const rows = await this._run(undefined, statement, sql.parameters);
-    return rows.map((r) => this._record(r));
+    return { statement, parameters: sql.parameters };
   }
 
   protected async readCount(where: readonly StoreWhere[]): Promise<number> {
@@ -801,7 +851,8 @@ export class SqlStoreCollection extends StoreCollection<string> {
   /**
    * Claims in one transaction: the due rows locked with `SKIP LOCKED` (`SqlDialect.claimable`), so
    * claimers at once take different rows, then each written with its claim. Without the dialect's
-   * statement, the CAS loop of `StoreCollection`.
+   * statement, or when its sort failed on a row too big for it (`SqlDialect.isSortOverflow`), the
+   * CAS loop of `StoreCollection`.
    */
   protected override async writeClaim(claim: StoreClaim): Promise<StoreRecord[]> {
     const d = this._dialect;
@@ -809,7 +860,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
     if (claimable === undefined) {
       return super.writeClaim(claim);
     }
-    return this._inTransaction(claim.token, async (session) => {
+    const locked = this._inTransaction(claim.token, async (session) => {
       const sql = d.builder('d.' + d.quote('value'));
       const where = sql.where(this.claimWhere(claim));
       // The key breaks ties of the due time, so records due at once go in one order everywhere.
@@ -833,6 +884,16 @@ export class SqlStoreCollection extends StoreCollection<string> {
       }
       return claimed;
     });
+    try {
+      return await locked;
+    } catch (e) {
+      if (!this._isDeferrable({ orderBy: [{ path: claim.paths.due, direction: 'asc' }] }, e)) {
+        throw e;
+      }
+      // The sort of the due rows held their values and one did not fit: the transaction was
+      // rolled back, and the CAS loop claims over `readQuery`, which sorts keys alone.
+      return super.writeClaim(claim);
+    }
   }
 
   /** Expires in one `DELETE` of the rows whose field is at or before `now`. */
