@@ -30,6 +30,8 @@ import {
 } from '@leyyo/record';
 import type { SqlBase } from '@leyyo/sql';
 import { SqlAuthenticationError, SqlDuplicateError, SqlUnavailableError, sqls } from '@leyyo/sql';
+import { DeferredReads } from './deferred-reads.ts';
+import type { SqlAfterPart } from './sql-builder.ts';
 import type { SqlDialect } from './sql-dialect.ts';
 
 /** Runs statements: on a connection of the pool, or on the connection of a transaction. */
@@ -109,6 +111,11 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
   readonly schema: string | undefined;
   /** What differs on this database. */
   abstract readonly dialect: SqlDialect;
+  /**
+   * The ordered reads of its collections whose sort failed on a row too big for it, so the next
+   * ones are sent in two steps at once (`SqlStoreCollection.readQuery`).
+   */
+  readonly deferring: DeferredReads = new DeferredReads();
 
   /**
    * Takes the database, the name, the options of the setup and the class of the database.
@@ -641,20 +648,56 @@ export class SqlStoreCollection extends StoreCollection<string> {
 
   /**
    * The rows of a query. An ordered query is read in a total order, with a window (`limit`,
-   * `offset`) or without: the key is its last order term, so rows with equal order values come
-   * in one order on every store, and its pages never skip or repeat a row that did not change
-   * (`OFFSET … FETCH` and `LIMIT … OFFSET` are stable only under a unique `ORDER BY`). A query
-   * without an `orderBy` gets no order, with a window or without: no sort is added to it. A keyset
-   * page (`after`) adds the condition of the rows after the place, over the same keys and the key
+   * `offset`) or without: the key is its last order term, in the direction of the term before it
+   * (`storeMatcher.keyDirection`), so rows with equal order values come in one order on every SQL
+   * store, its pages never skip or repeat a row that did not change (`OFFSET … FETCH` and
+   * `LIMIT … OFFSET` are stable only under a unique `ORDER BY`), and an index of the paths read
+   * backward gives a descending order as it gives the ascending one forward. A query without an
+   * `orderBy` gets no order, with a window or without: no sort is added to it. A keyset page
+   * (`after`) adds the condition of the rows after the place, over the same keys and the key
    * column (`SqlBuilder.after`).
    *
-   * Where the database holds whole rows in a sort and fails on a row too big for it (MySQL, a
-   * value of about a mebibyte), the ordered read is tried again in two steps of one statement
-   * (`SqlDialect.deferred`): the first try stays the plain statement, because it is the one an
-   * index answers without a sort, a page at a time.
+   * A descending first term after a value that is there is read in two statements
+   * (`SqlBuilder.isSplit`): the rows that have the field, with a bound on its first key, so the
+   * index is read from the place on; then, only when they came short of the limit, the rows
+   * without the field, which come last.
    */
   protected async readQuery(query: StoreQuery): Promise<StoreRecord[]> {
-    const plain = this._readStatement(query, false);
+    const { after, limit } = query;
+    const isSplit =
+      after !== undefined && this._dialect.builder('').isSplit(query.orderBy ?? [], after);
+    const rows = [...(await this._readRows(query, isSplit ? 'valued' : 'all'))];
+    if (isSplit && (limit === undefined || rows.length < limit)) {
+      const rest = limit === undefined ? {} : { limit: limit - rows.length };
+      rows.push(...(await this._readRows({ ...query, ...rest }, 'missing')));
+    }
+    return rows.map((r) => this._record(r));
+  }
+
+  /**
+   * The rows of one statement of `readQuery`. Where the database holds whole rows in a sort and
+   * fails on a row too big for it (MySQL, a value of about a mebibyte), the ordered read is tried
+   * again in two steps of one statement (`SqlDialect.deferred`): the first try stays the plain
+   * statement, because it is the one an index answers without a sort, a page at a time.
+   *
+   * The store remembers the shape of a read that failed so (its table, conditions and order:
+   * `DeferredReads`), and sends the next reads of the shape in two steps at once: every page of a
+   * loop would pay the failed try else. The memory is bounded, the plain statement is tried
+   * again after a number of reads, and an index made on the table forgets its shapes.
+   */
+  private async _readRows(
+    query: StoreQuery,
+    part: SqlAfterPart,
+  ): Promise<readonly Record<string, unknown>[]> {
+    const plain = this._readStatement(query, part, false);
+    const memory = this._store.deferring;
+    const twoSteps = (): Promise<readonly Record<string, unknown>[]> => {
+      const deferred = this._readStatement(query, part, true);
+      return this._run(undefined, deferred.statement, deferred.parameters);
+    };
+    if (memory.take(this.table, plain.shape)) {
+      return twoSteps();
+    }
     let rows: readonly Record<string, unknown>[];
     try {
       rows = await this._run(undefined, plain.statement, plain.parameters);
@@ -663,10 +706,12 @@ export class SqlStoreCollection extends StoreCollection<string> {
         throw e;
       }
       // The database sorted whole rows and one did not fit: the keys sorted alone, then the rows.
-      const deferred = this._readStatement(query, true);
-      rows = await this._run(undefined, deferred.statement, deferred.parameters);
+      memory.add(this.table, plain.shape);
+      return twoSteps();
     }
-    return rows.map((r) => this._record(r));
+    // The plain statement is answered (again): the shape is not read in two steps.
+    memory.drop(this.table, plain.shape);
+    return rows;
   }
 
   /**
@@ -679,24 +724,31 @@ export class SqlStoreCollection extends StoreCollection<string> {
   }
 
   /**
-   * The statement of `readQuery` with its parameters: the plain `SELECT ... ORDER BY`, or the two
-   * steps of the dialect (`SqlDialect.deferred`) for an ordered query when `isDeferred`.
+   * A statement of `readQuery` with its parameters: the plain `SELECT ... ORDER BY`, or the two
+   * steps of the dialect (`SqlDialect.deferred`) for an ordered query when `isDeferred`; `part`
+   * is the part of the rows after the place it reads (`SqlBuilder.after`). The `shape` is the
+   * text of its conditions and its order, without the place: one for every page of a read.
    */
   private _readStatement(
     query: StoreQuery,
+    part: SqlAfterPart,
     isDeferred: boolean,
-  ): { statement: string; parameters: readonly unknown[] } {
+  ): { statement: string; parameters: readonly unknown[]; shape: string } {
     const d = this._dialect;
     const sql = d.builder('d.' + d.quote('value'));
     // In the order of the text, for `?` placeholders; the joins of the paths come last.
     const value = query.select === undefined ? undefined : sql.select(query.select);
     const matched = sql.where(query.where ?? []);
+    const orderBy = query.orderBy ?? [];
     // A keyset page: the rows after the place, over the keys the order sorts by.
     const where =
       query.after === undefined
         ? matched
-        : `${matched} AND ${sql.after(query.orderBy ?? [], query.after, `d.${d.quote('key')}`)}`;
-    const orderBy = query.orderBy ?? [];
+        : `${matched} AND ${sql.after(orderBy, query.after, `d.${d.quote('key')}`, part)}`;
+    const keyDirection = storeMatcher.keyDirection(orderBy);
+    const paths = orderBy.map((o) => sql.order(o.path, o.direction));
+    const order = paths.length > 0 ? [...paths, this._keyOrder(keyDirection)] : paths;
+    const shape = `${matched} ORDER BY ${order.join(', ')}`;
     const deferred = d.deferred?.bind(d);
     if (isDeferred && deferred !== undefined) {
       const statement = deferred({
@@ -707,13 +759,12 @@ export class SqlStoreCollection extends StoreCollection<string> {
         keys: orderBy.flatMap((o) =>
           sql.keys(o.path).map((expression) => ({ expression, direction: o.direction })),
         ),
+        keyDirection,
         limit: query.limit,
         offset: query.offset,
       });
-      return { statement, parameters: sql.parameters };
+      return { statement, parameters: sql.parameters, shape };
     }
-    const paths = orderBy.map((o) => sql.order(o.path, o.direction));
-    const order = paths.length > 0 ? [...paths, this._keyOrder()] : paths;
     const statement = [
       `SELECT ${this._columns(value)} FROM ${this.table} d${sql.from()} WHERE ${where}`,
       order.length > 0 ? `ORDER BY ${order.join(', ')}` : '',
@@ -721,7 +772,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
     ]
       .filter((p) => p !== '')
       .join(' ');
-    return { statement, parameters: sql.parameters };
+    return { statement, parameters: sql.parameters, shape };
   }
 
   protected async readCount(where: readonly StoreWhere[]): Promise<number> {
@@ -910,6 +961,8 @@ export class SqlStoreCollection extends StoreCollection<string> {
   }
 
   protected async writeIndex(index: StoreIndex): Promise<void> {
+    // Another index, another plan: what was remembered of the sorts that failed is forgotten.
+    this._store.deferring.clear(this.table);
     for (const statement of this._dialect.createIndex(this.table, index)) {
       try {
         await this._run(undefined, statement);
@@ -932,8 +985,8 @@ export class SqlStoreCollection extends StoreCollection<string> {
   }
 
   /** The key as an order term: unique, so an order that ends with it is total. */
-  private _keyOrder(): string {
-    return `d.${this._dialect.quote('key')} ASC`;
+  private _keyOrder(direction: 'asc' | 'desc' = 'asc'): string {
+    return `d.${this._dialect.quote('key')} ${direction === 'asc' ? 'ASC' : 'DESC'}`;
   }
 
   private _keyColumns(): string {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19 (2026-12-24)
+
+a descending page reads the index backward and has its keyset bound; a store that ignores after is refused; MySQL remembers a read whose sort failed (record-60)
+
 ## 0.1.18 (2026-12-23)
 
 MySQL: an ordered find of big records is resent in two steps on a sort overflow; document stores seek by after natively (record-60)

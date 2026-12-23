@@ -63,7 +63,9 @@ SqliteRecordStore.create().database('main').attach(); // the record store `main`
   `@leyyo/entity`), never on connect. Indexes are expression indexes on the rank of the JSON type and the
   value of each field (so `1` and `"1"` are two values), the expressions the finds compare and
   sort by, partial when the index has conditions; a record
-  missing a field has NULL there, which never conflicts. A list index makes nothing: SQLite
+  missing a field has NULL there, which never conflicts. An ordered find reads such an index
+  forward or, for a descending order, backward (the key runs with the order), without a
+  temporary B-tree (record-t70, record-t87). A list index makes nothing: SQLite
   indexes no elements of a JSON list, and the conditions read them with `json_each`.
 - Conditions use SQLite's JSON functions (`->`, `->>`, `json_type`, `json_each`) and compare
   strings by code point. A `*` `?` pattern of `matches` is a `GLOB`, case sensitive (SQLite's

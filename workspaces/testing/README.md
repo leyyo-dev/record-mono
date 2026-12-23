@@ -59,7 +59,7 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/record/testing`.
 
 ## Exports
 
-- `recordStoreSuite`: the behaviour every record driver must have, on a queryable collection; it closes the store at the end, after `dispose`.
+- `recordStoreSuite`: the behaviour every record driver must have, on a queryable collection; it closes the store at the end, after `dispose`. Its paging cases: pages by `offset` over equal order values (record-t61: the key ends the order, descending in the direction of the order or ascending, one of the two in every read), pages by `after` (record-t73, record-t74), and a page by `after` that never holds the record of its place (record-t86: a store whose `find` reads no `after` fails there with `leyyo.record.store.ignored-after`).
 - `recordCollectionSuite`: the behaviour of `RecordCollection` on a store (writes by revision, `upsert` and `modify`, queries on indexes, TTL, claims, the clock); the store's own place, closed at the end.
 - `recordStoreUniqueSuite`: unique indexes, after `recordStoreSuite` on a collection of its own: a store with `hasUniqueIndexes` enforces them, one without refuses them.
 

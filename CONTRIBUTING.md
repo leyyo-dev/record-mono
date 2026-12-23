@@ -68,7 +68,9 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   rows with identical `ORDER BY` values come "in any order", differently with a `LIMIT`).
   - The rule: an ordered query with a window (`limit`, `offset` or both; since the same day
     every ordered query, see "Every ordered find" below) ends its order with the
-    key of the record, ascending, in every store; the caller adds no field. The key is a column
+    key of the record, in every store; the caller adds no field. (Ascending at first; since the
+    same day in the direction of the last order term on the SQL stores and the memory store,
+    see "The follow-ups of the paging work" below.) The key is a column
     (or the document id), never a path of the value, so an `orderBy` cannot name it and there is
     no second term to leave out. A value field that repeats the key (`id`) in an `orderBy` is
     redundant from now on, not wrong.
@@ -149,10 +151,10 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     InnoDB, SQL Server (clustered primary key) and SQLite (`WITHOUT ROWID`) end every index
     with it themselves, and the layer adds none. A unique index never gets it (`record-t69`).
     With the key, an ascending page comes off the index without a sort on all five.
-  - A descending page (`n DESC, key ASC`) still sorts, except on PostgreSQL (backward scan and
-    an incremental sort of the ties). Running the key in the direction of the last order term
-    (as Firestore does) would close it; it changes the tie order every store and
-    `record-t61` promise, so it was not done here.
+  - A descending page (`n DESC, key ASC`) still sorted then, except on PostgreSQL (backward
+    scan and an incremental sort of the ties). Running the key in the direction of the last
+    order term (as Firestore does) closes it and was done the same day ("The follow-ups of the
+    paging work" below).
   - Limits taken with it: MySQL's connection collation changes the type of a plain literal, so
     the keys write `_utf8mb4'...'` and `CHARACTER SET utf8mb4` (else the index is never
     matched); MySQL compares the number key with a `DOUBLE` (`0E0`, `CAST(? AS DOUBLE)`). SQL
@@ -207,8 +209,9 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     in the text. A missing value is no parameter: its first key is `IS NULL`. Before the
     branches stands one bound on the first key of the first term, alone (`k >= ?`, or `<=` where
     the key itself runs backward: Oracle's rank), which is what a planner seeks by; a descending
-    first term after a present value has none, because the missing values (NULL keys) come last
-    there and no single range holds both.
+    first term after a present value had none then, because the missing values (NULL keys) come
+    last there and no single range holds both (since the same day it is read in two statements,
+    "The follow-ups of the paging work" below).
   - Plans, measured 2026-12-23 on index `(state, n)`, `state = ?` ordered by `n`, a page of 20
     after a place: PostgreSQL 16 (20 000 rows) `Index Scan using`, index condition
     `state = ? AND n >= ?`, the 20 ties before the place filtered, 43 shared buffers, 0.06 ms;
@@ -259,6 +262,99 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     (`hasGroupOrder` there), which the document-backed stores get from the layer: the lock file
     moved to `@leyyo/document` 2.0.46 and its drivers for it, and the ranges of the workspaces
     (`^2.0.34`, `^2.0.24`) still admit a version without the rule.
+
+- The follow-ups of the paging work (decided by proposal (2026-12-23), record-60; by the session
+  that works the todo, not by the user yet).
+  - The key runs with the order. An ordered find of the SQL stores and of the memory store ends
+    with the key in the direction of its last order term (`storeMatcher.keyDirection`, the one
+    place that says it; `SqlStoreCollection._readStatement`, `SqlBuilder.after`, MySQL's
+    `deferred` and the memory store's sort read it). Why a descending page sorted: the declared
+    index is `(paths ASC, key ASC)` and the order was `paths DESC, key ASC`, mixed directions,
+    which an index gives neither forward nor backward; only PostgreSQL could sort the ties alone.
+    Weighed: (a) a second, descending index per path set (twice the writes and the space, and a
+    declaration nobody asked for); (b) the key in the direction of the last term, so the same
+    index read backward is the order; (c) leave it. Taken: (b). It changes which of two records
+    with equal order values comes first in a descending order: the greater key now, the smaller
+    before. Nothing else moves: an ascending order is as it was, and a descending order of one
+    direction is now the ascending one reversed, record for record (`record-t90`, `record-t91`).
+    Of several terms the last one decides (Firestore's rule, so the two agree); terms in mixed
+    directions are in no index either way and sort as before.
+    - Plans (2026-12-23, index `(state, n)`, `state = ?` ordered by `n DESC`, 4 000 rows, 380
+      matching, `LIMIT 20 OFFSET 40`; before → after): PostgreSQL 16 `Incremental Sort`
+      (presorted key `n`) over `Index Scan Backward` → `Index Scan Backward`, no sort;
+      MySQL 8.4 `Sort ... DESC, d.key` over `Index lookup` of the 380 estimated rows →
+      `Index lookup ... (reverse)`, no sort; SQLite `SEARCH ... USING INDEX` and `USE TEMP
+B-TREE FOR LAST TERM OF ORDER BY` → the search alone. A find without a window: MySQL and
+      SQLite the same gain; PostgreSQL sorts the 380 rows of a bitmap scan by choice, as it
+      does ascending. SQL Server and Oracle get the same statement from the same code
+      (`d.[key] DESC`; Oracle's index `(rank DESC, number, text, key)` read backward is `rank
+ASC, number DESC, text DESC, key DESC`, the order written); neither was run, their
+      containers are heavy. `record-t87` asserts the plan on each server when it runs.
+    - What it does not reach: the stores on `@leyyo/document` order in the document layer
+      (MongoDB `_id` ascending, Couchbase `META().id`, Cosmos DB, the scan path), which is
+      another repository; they keep the key ascending in both directions, and Firestore's own
+      order already ran with the last term. So the order of ties in a descending find differs
+      between the SQL stores and most document stores until the layer takes the rule
+      (`@leyyo/document`: the same gain there, a compound index read backward). `record-t61`
+      of the shared suite therefore takes either order for a descending read, the same one in
+      every read of a store; the pages of every store still hold every record once.
+  - A descending page by `after` has its bound. The rows after a value of a descending first
+    term are two ranges of the index (at or below the value; then the rows without the field,
+    whose keys are NULL and come last), so they are read in two statements
+    (`SqlBuilder.isSplit`, `SqlAfterPart`): `valued`, with the bound `k <= ?` before the
+    branches and no branch for the missing ones; and `missing` (`k IS NULL`, the conditions and
+    the order of the query, what is left of the limit), sent only when the first came short of
+    the limit or there is none. Weighed: a row-value comparison (`(n, key) < (?, ?)`: PostgreSQL
+    reads it as a bound, but the terms have several keys on the other dialects and NULL keys
+    fall out of it); one statement of a `UNION ALL` of the two ranges (a merge of two index
+    scans on PostgreSQL, a temporary table and a filesort on MySQL, which is the sort that
+    fails on big rows); two statements (taken: every dialect, one builder). The price: one more
+    small statement on the last page of a descending read (always when the query has no limit),
+    and the two are not one snapshot, as two pages are not.
+    - Plans (2026-12-23, the page of 20 after the 40th record): PostgreSQL 16 before
+      `Incremental Sort` over `Index Scan Backward`, index condition `state = ?` alone, every
+      row before the place read and filtered → `Index Scan Backward`, index condition
+      `state = ? AND n <= ?`, the ties before the place filtered, no sort. MySQL 8.4: index
+      lookup by the state and a filesort → `Index range scan ... (reverse)` on the index, no sort. SQLite:
+      `SEARCH ... USING INDEX (<expr>=? AND <expr>=? AND <expr><?)`, no temporary B-tree.
+      `record-t87` (plan), `record-t88` (the statements, every dialect on the fake database),
+      `record-t90` (26 records across page borders of 1 to 30: equal order values, the border
+      of the valued and the missing records, two terms in every pair of directions).
+  - A store that ignores `after` is refused. `StoreCollection.find` looks at a page asked
+    `after` a place when it comes back: a record with the key of the place and its order values
+    is the place itself, which a page of the records strictly after it never holds, so the find
+    throws `DeveloperError` `leyyo.record.store.ignored-after` with the store, its driver and
+    the collection. Asked for: the first record of the page compared with the place by the
+    order (`storeMatcher`). Not done so, because the matcher's collation is not every store's
+    (MongoDB keeps a missing field and `null` at one place, MySQL and SQL Server sort a string
+    by its first 250 characters, values of several types sort the database's way, and the key
+    runs one way or the other), and a store that is right must never be refused; the key and
+    the values of the one record are exact everywhere. What it catches: a loop whose pages do
+    not change always (the page of a deaf store holds the place whatever its limit, as long as
+    the record is there). What it does not: a deaf store in a loop that removes the record of
+    the place each round (it ends, reading the others again), and a `select` that leaves the
+    order paths out (nothing to compare). A record written again behind its old place belongs
+    to the page and is not refused (`record-t85`); the suite case is `record-t86`.
+  - MySQL remembers the read whose sort failed. Measured on ly-mysql (MySQL 8.4.13, 40 records
+    of a mebibyte, an order no index has, pages by `after`): every page paid the failed try,
+    5 to 7 ms each (41 pages of one record: 40 failed statements, 255 to 274 ms of 850 to
+    1040 ms; 5 pages of ten: 4 failed, 21 to 26 ms of 290 to 380 ms). With the index declared
+    the pages by `after` did not fail (an index range scan), only a first page did at times.
+    So `DeferredReads` (one per SQL store, `SqlRecordStore.deferring`; the collections of a
+    store are made per call and hold nothing) keeps the shapes that failed: the table, the
+    conditions and the order, without the place and the window, so every page of a loop is one
+    shape. A shape in it is sent in two steps at once (after: 1 failed statement per loop, 2 to
+    20 ms). Bounded three ways: 64 shapes per store, the oldest forgotten first; after 64 reads
+    of a shape the plain statement is tried once more, and answered, the shape is dropped (the
+    two steps read every matching row, so they must not outlive the reason: a table that got
+    its statistics reads the index a page at a time again); `ensureIndex` on the table forgets
+    its shapes. Per shape and not per collection, because one collection has reads an index
+    answers and reads none does, and the first must keep their plan. `record-t89` (the fake
+    database), `record-t92` (the servers).
+  - Left: strings sorted by their first 250 characters (MySQL, SQL Server) or 1000 bytes
+    (Oracle); Oracle's histograms and its drift check without paths; Firestore's window without
+    an order; Cosmos DB not run; SQL Server and Oracle not run for the descending plans; the
+    key direction of the document layer.
 
 - Ordered reads of records with big values (decided 2026-12-23; decided by proposal, by the
   session that works the todo, not by the user yet). Found by file-mono on MySQL 8.4: the links

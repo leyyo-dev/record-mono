@@ -27,8 +27,10 @@ export interface SqlDeferredParts {
   /** The joins of the paths, after the table. */
   readonly from: string;
   readonly where: string;
-  /** The keys the order sorts by, before the key of the record (ascending, always last). */
+  /** The keys the order sorts by, before the key of the record (always last). */
   readonly keys: readonly SqlOrderKey[];
+  /** The direction of the key of the record, the last order term (`storeMatcher.keyDirection`). */
+  readonly keyDirection: 'asc' | 'desc';
   /** The limit and the offset of the query, when it has them. */
   readonly limit: number | undefined;
   readonly offset: number | undefined;

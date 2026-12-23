@@ -412,14 +412,19 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
   protected readQuery(query: StoreQuery): Promise<StoreRecord[]> {
     const where = query.where ?? [];
     const orderBy = query.orderBy ?? [];
+    // The key ends every order, with a window or without, in the direction of its last term, as
+    // on the SQL servers (so a test sees the order of ties a database gives); without an order
+    // the records stay as written.
+    const byKey = (a: string, b: string): number => {
+      const order = a === b ? 0 : a < b ? -1 : 1;
+      return storeMatcher.keyDirection(orderBy) === 'asc' ? order : -order;
+    };
     const found = [...this.native]
       .filter(([, d]) => storeMatcher.matches(d.value, where))
-      // The key ends every order, with a window or without, as on the servers (so a test sees the
-      // order of ties a database gives); without an order the records stay as written.
       .sort(
         ([ak, a], [bk, b]) =>
           storeMatcher.compare(a.value, b.value, orderBy) ||
-          (orderBy.length === 0 || ak === bk ? 0 : ak < bk ? -1 : 1),
+          (orderBy.length === 0 ? 0 : byKey(ak, bk)),
       );
     // A keyset page: the records strictly after the place, in the same order.
     const { after } = query;
@@ -428,7 +433,7 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
         ? found
         : found.filter(([key, d]) => {
             const order = storeMatcher.comparePlace(d.value, after, orderBy);
-            return order > 0 || (order === 0 && key > after.key);
+            return order > 0 || (order === 0 && byKey(key, after.key) > 0);
           });
     return Promise.resolve(
       storeMatcher

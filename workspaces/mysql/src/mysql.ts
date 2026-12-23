@@ -303,7 +303,10 @@ class MysqlDialect extends SqlDialect {
    */
   override deferred(p: SqlDeferredParts): string {
     const selected = ['d.`key` AS k', ...p.keys.map((k, i) => `${k.expression} AS o${String(i)}`)];
-    const order = [...p.keys.map((k, i) => this.order(`s.o${String(i)}`, k.direction)), 's.k ASC'];
+    const order = [
+      ...p.keys.map((k, i) => this.order(`s.o${String(i)}`, k.direction)),
+      this.order('s.k', p.keyDirection),
+    ];
     const window = this.window(p.limit, p.offset);
     return (
       `SELECT ${p.columns} FROM (SELECT ${selected.join(', ')} FROM ${p.table} d${p.from} ` +

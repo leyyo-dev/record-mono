@@ -55,6 +55,9 @@ PostgresRecordStore.create().database('main').schema('sales').attach(); // the r
 - Conditions use `#>` paths, `jsonb_typeof` guards and `COLLATE "C"` for strings; unique indexes are
   partial expression indexes. An index holds the `jsonb` value of each field (`ASC NULLS FIRST`,
   the order of a find) and, unless it is unique, the key column at its end, so a find with an
-  equality, an order and a window reads it without a sort.
+  equality, an order and a window reads it without a sort: forward for an ascending order,
+  backward for a descending one (the key runs with the order), and a page by `after` from its
+  place on in both (`Index Cond: state = ? AND n >= ?`, or `n <= ?` on the backward scan;
+  record-t77, record-t87).
 - Its tests run the shared tests of `@leyyo/record-testing` when `SQL_POSTGRES_HOST` is set,
   with the other `SQL_POSTGRES_*` keys of `@leyyo/sql-postgres`'s config.

@@ -308,6 +308,15 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       };
       const even = ids.filter((_id, i) => i % 2 === 0);
       const odd = ids.filter((_id, i) => i % 2 === 1);
+      // Descending, the key runs with the order (the SQL stores, the memory store) or stays
+      // ascending (the stores on `@leyyo/document`): one of the two, the same in every read.
+      const directed = [...[...odd].reverse(), ...[...even].reverse()];
+      const ascending = [...odd, ...even];
+      let descending: readonly string[] | undefined;
+      const isDescending = (found: readonly string[]): void => {
+        descending ??= found[0] === directed[0] ? directed : ascending;
+        testMatch.same(found, descending);
+      };
       for (const limit of [4, 7]) {
         const asc = await paged('asc', limit);
         // Every record once: none skipped, none repeated.
@@ -316,19 +325,22 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
         testMatch.same(asc, [...even, ...odd]);
         const desc = await paged('desc', limit);
         testMatch.same([...desc].sort(), ids);
-        testMatch.same(desc, [...odd, ...even]);
+        isDescending(desc);
       }
       // Without a window too: the key ends every order, so ties never come as they were written.
       for (const direction of ['asc', 'desc'] as const) {
-        const all = await col.find({
-          where,
-          orderBy: [{ path: 'rank', direction }],
-          isConsistent: true,
-        });
-        testMatch.same(
-          all.map((r) => r.key),
-          direction === 'asc' ? [...even, ...odd] : [...odd, ...even],
-        );
+        const all = (
+          await col.find({
+            where,
+            orderBy: [{ path: 'rank', direction }],
+            isConsistent: true,
+          })
+        ).map((r) => r.key);
+        if (direction === 'asc') {
+          testMatch.same(all, [...even, ...odd]);
+        } else {
+          isDescending(all);
+        }
       }
     });
 
@@ -444,6 +456,33 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
         }
       }
       assert.ok(!byOffset.includes('kl:05'), byOffset.join(', '));
+    });
+
+    test(`[record-t86] a page by after never holds the record of its place, in an ascending and a descending order; a store whose find ignores after is refused`, async () => {
+      // The records of record-t74 that are left, in runs of equal order values.
+      const where = [{ path: 't', op: 'eq', values: ['kl'] }] as const;
+      for (const direction of ['asc', 'desc'] as const) {
+        const orderBy = [{ path: 'rank', direction }] as const;
+        const first = await col.find({ where, orderBy, limit: 3, isConsistent: true });
+        const last = first.at(-1);
+        assert.ok(last !== undefined);
+        const after = storeMatcher.position(last, orderBy);
+        // A store that reads no `after` answers the first page again: the base refuses it with
+        // the developer error `leyyo.record.store.ignored-after`, which fails here by its name.
+        const second = await col.find({ where, orderBy, limit: 3, after, isConsistent: true });
+        assert.equal(second.length, 3);
+        const read = new Set(first.map((r) => r.key));
+        testMatch.same(
+          second.filter((r) => read.has(r.key)),
+          [],
+        );
+        // The two pages are the start of the whole read.
+        const whole = await col.find({ where, orderBy, isConsistent: true });
+        testMatch.same(
+          [...first, ...second].map((r) => r.key),
+          whole.slice(0, 6).map((r) => r.key),
+        );
+      }
     });
 
     test(`[record-t75] after is refused without an orderBy, with an offset, and with a place that is not one of the order`, async () => {

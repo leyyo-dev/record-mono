@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 (2026-12-24)
+
+a descending page reads the index backward and has its keyset bound; a store that ignores after is refused; MySQL remembers a read whose sort failed (record-60)
+
 ## 0.1.9 (2026-12-23)
 
 ranges raised

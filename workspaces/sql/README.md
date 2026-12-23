@@ -58,8 +58,16 @@ database, not this package:
 - An ordered find is one `SELECT ... ORDER BY`. A dialect whose database holds whole rows in a sort
   and fails on a big one gives `deferred` (the same find as two steps of one statement: the keys
   sorted in a derived table, the rows joined to it) and `isSortOverflow` (the error that asks for
-  it); the store sends the plain statement first and the second only after that error. MySQL has
-  both; the other dialects leave them out (record-t83).
+  it); the store sends the plain statement first and the second only after that error, and
+  remembers the shape of the read (`DeferredReads`, `SqlRecordStore.deferring`: the table, the
+  conditions and the order) so its next pages go in two steps at once, until 64 reads later or
+  an index made on the table. MySQL has both; the other dialects leave them out (record-t83,
+  record-t89).
+- The key column ends every order in the direction of its last path
+  (`storeMatcher.keyDirection`), so a descending order is an index of the paths read backward.
+  A page by `after` is `SqlBuilder.after`; after a value of a descending first path it is two
+  statements (`SqlBuilder.isSplit`: the rows that have the field, bounded by the place, then
+  the rows without it when the first came short), in every dialect (record-t88).
 - Writes are guarded by the `cas` column; upserts, patches and counters read the row locked in a
   transaction. Each adapter runs transactions on one connection of its driver. The errors of the
   database (its statements, BEGIN, COMMIT) come out as errors of `@leyyo/record`; an error of the

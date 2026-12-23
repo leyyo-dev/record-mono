@@ -76,6 +76,9 @@ describe.skipIf(!isSet)('postgres indexes', () => {
     },
     analyze: (table) => [`ANALYZE ${table}`],
     sort: /Sort/,
+    isWholeSorted: true,
+    // The place is a bound of the index scan, not a filter of its rows.
+    bound: /Index Scan Backward using [^\n]+\n\s+Index Cond: [^\n]+<= /,
     // The index of record-postgres before record-60: no NULLS FIRST, no key at its end.
     oldIndex: (table, name) => [
       `CREATE INDEX "${name}" ON ${table} (((value #> '{state}')), ((value #> '{n}')))`,

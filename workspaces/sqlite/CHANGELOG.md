@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (2026-12-24)
+
+a descending page reads the index backward and has its keyset bound; a store that ignores after is refused; MySQL remembers a read whose sort failed (record-60)
+
 ## 0.1.3 (2026-12-23)
 
 keyset pages (after), index drift by field list, group order on every ordered or windowed group read (record-60)

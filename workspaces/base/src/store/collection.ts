@@ -268,10 +268,51 @@ export abstract class StoreCollection<N = unknown> {
   async find(query: StoreQuery = {}): Promise<StoreRecord[]> {
     storeCheck.query(query);
     const records = await this._guarded('find', () => this.readQuery(query));
+    this._placed(query, records);
     const select = query.select;
     return select === undefined || this.canSelectNatively
       ? records
       : records.map((r) => ({ ...r, value: storeMatcher.project(r.value, select) }));
+  }
+
+  /**
+   * Refuses a page asked `after` a place that holds the record of the place itself: the records
+   * of such a page come strictly after it, so a store that answers it there did not read `after`,
+   * and the loop that asks the next page by the last record of each would get its first page for
+   * ever. Told by the key and, of that one record, the order values of the place (a record
+   * written again since, whose values moved it behind the place, belongs to the page). Both are
+   * exact in every store; the order of the other records is not compared, because a store sorts
+   * some values its own way (a missing field and `null` at one place, a long string by its
+   * start), and a store that is right must never be refused. With a `select` that leaves the
+   * order paths out the values are not there to compare, and nothing is told.
+   * @throws {DeveloperError} `leyyo.record.store.ignored-after`.
+   */
+  private _placed(query: StoreQuery, records: readonly StoreRecord[]): void {
+    const { after } = query;
+    if (after === undefined) {
+      return;
+    }
+    const orderBy = query.orderBy ?? [];
+    const { select } = query;
+    const isOrderRead =
+      select === undefined ||
+      orderBy.every((o) => select.some((s) => o.path === s || o.path.startsWith(`${s}.`)));
+    const placed = isOrderRead ? records.find((r) => r.key === after.key) : undefined;
+    if (placed === undefined || storeMatcher.comparePlace(placed.value, after, orderBy) !== 0) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.record.store.ignored-after',
+      `The find of the store ${this.store.name} (${this.store.tech}) ignores after: a page asked after a place of ${this.name} came with the record of the place`,
+      {
+        connection: this.store.name,
+        driver: this.store.tech,
+        collection: this.name,
+        orderBy: (query.orderBy ?? []).map((o) => o.path),
+        hint: 'A page by after holds only the records strictly after the place, in the order of the query; a store that reads no after answers the first page again, and a loop over the pages never ends.',
+        fix: 'In readQuery of the store collection, answer query.after: keep the records after the place (storeMatcher.comparePlace for the order values, then the key in the direction of storeMatcher.keyDirection), as the memory store of @leyyo/record/testing does.',
+      },
+    );
   }
 
   /** How many records match the conditions. */

@@ -52,10 +52,19 @@ millisecond, runs of one state). The caller adds no field for it. The key ends e
 find, with a window or without, on the databases and in the memory store of `/testing` alike:
 records with equal order values come by their key, never in the order they were written.
 
+The key runs in the direction of the last `orderBy` field on the SQL stores and in the memory
+store (`storeMatcher.keyDirection`): after an ascending field ascending, after a descending one
+descending. So a descending order is the ascending one reversed, record for record, and the
+index that gives the ascending order gives the descending one read backward, without a sort. The
+stores on `@leyyo/document` end an order with the key ascending in both directions (Firestore, in
+a query it sorts itself, as the SQL stores); the pages of each store hold every record once all
+the same. Do not build on the order of records with equal order values across stores.
+
 ```ts
 const page = await uploads.find({
   where: [{ path: 'state', op: 'eq', values: ['uploading'] }],
   orderBy: [{ path: 'expiresAtMs', direction: 'asc' }], // read as: expiresAtMs, then the key
+  // { path: 'expiresAtMs', direction: 'desc' } on a SQL store: expiresAtMs DESC, then the key DESC
   limit: 100,
   offset: 200,
 });
@@ -72,8 +81,8 @@ const page = await uploads.find({
 ### Keyset pages
 
 A find with `after` gives the records strictly after a place in the order of the query: the
-`orderBy` fields with their directions, then the key ascending, exactly the order the store
-writes. The place is the order values and the key of the last record read;
+`orderBy` fields with their directions, then the key (in the direction of the last field on the
+SQL stores and the memory store), exactly the order the store writes. The place is the order values and the key of the last record read;
 `storeMatcher.position(record, orderBy)` makes it of a record the caller holds. Nothing that
 happens before the place moves the page: a record that leaves an earlier page (removed, expired,
 written to another state), the record of the place itself being removed, an insert before it. No
@@ -113,9 +122,15 @@ for (;;) {
   index declared for the condition and the order is read from the place on, without a sort:
   PostgreSQL `Index Scan` with `state = ? AND n >= ?` as its index condition (the ties before the
   place are filtered), MySQL `Index range scan` (`type: range`, no filesort), SQLite an index
-  search without a temporary B-tree. A descending first term after a present value has no such
-  bound (its missing values come last, which no single range names): the index still gives the
-  order, and the rows before the place are filtered.
+  search without a temporary B-tree. After a value of a descending first field the records are
+  two ranges of the index: the ones at or below the value, and last the ones without the field.
+  The store reads them in two statements: the records that have the field, with the place as a
+  bound of the index read backward (PostgreSQL: `Index Scan Backward`, index condition
+  `state = ? AND n <= ?`; MySQL: `Index range scan ... (reverse)`; SQLite: an index search with
+  `<expr><?`; no sort on any), then, only when that page came short of its `limit` (or has
+  none), the records without the field, by `state = ? AND n IS NULL`. So the last page of a
+  descending read costs a second, small statement, and the two are not one snapshot (no two
+  pages are).
 - The stores on `@leyyo/document` (MongoDB, Couchbase, Cosmos DB, CouchDB, DynamoDB, Firestore,
   and `DocumentRecordStore` of any other) hand the place to the document layer (`after` of its
   `find`, `@leyyo/document` 2.0.47 and later), whose key is the key of the record: MongoDB and
@@ -130,7 +145,11 @@ for (;;) {
   values come by their key descending, in a find and in its pages alike; the pages still hold
   every record once.
 - Every store reads the page itself: a store of your own (`StoreCollection.readQuery`) gets the
-  `after` of the query and answers the records strictly after it.
+  `after` of the query and answers the records strictly after it. One that reads no `after`
+  answers the first page again, and a loop over the pages would never end: `StoreCollection.find`
+  refuses a page that holds the record of its place (the same key with the order values of the
+  place) with the developer error `leyyo.record.store.ignored-after`, which names the store.
+  `recordStoreSuite` of `@leyyo/record-testing` has the case (record-t86).
 
 ### Groups
 
@@ -148,13 +167,13 @@ is read by the finds of the SQL stores: an equality or a range on its first fiel
 same expressions of a field (its keys: the rank of its JSON type, then its value), from one
 place in each driver, so the planner of the database matches them.
 
-| Store      | A field in the index                                                         | The key of the record                  | A page `state = ? ORDER BY n` (ascending) |
-| ---------- | ---------------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------- |
-| PostgreSQL | the `jsonb` value, `ASC NULLS FIRST`                                         | appended by the layer                  | index scan, no sort                       |
-| MySQL      | rank, number (`DOUBLE`), first 250 characters                                | in every InnoDB index                  | index lookup, no sort                     |
-| SQL Server | three computed columns: rank, number (`float`, stored), first 250 characters | in every index (clustered primary key) | index seek, no sort                       |
-| Oracle     | rank (descending), number (`BINARY_DOUBLE`), first 1000 bytes                | appended by the layer                  | index range scan, `WINDOW NOSORT STOPKEY` |
-| SQLite     | rank, value                                                                  | in every index (`WITHOUT ROWID`)       | index search, no sort                     |
+| Store      | A field in the index                                                         | The key of the record                  | A page `state = ? ORDER BY n` (ascending) | The same page descending               |
+| ---------- | ---------------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------- | -------------------------------------- |
+| PostgreSQL | the `jsonb` value, `ASC NULLS FIRST`                                         | appended by the layer                  | index scan, no sort                       | `Index Scan Backward`, no sort         |
+| MySQL      | rank, number (`DOUBLE`), first 250 characters                                | in every InnoDB index                  | index lookup, no sort                     | index lookup `(reverse)`, no sort      |
+| SQL Server | three computed columns: rank, number (`float`, stored), first 250 characters | in every index (clustered primary key) | index seek, no sort                       | not run (the same statement, backward) |
+| Oracle     | rank (descending), number (`BINARY_DOUBLE`), first 1000 bytes                | appended by the layer                  | index range scan, `WINDOW NOSORT STOPKEY` | not run (the same statement, backward) |
+| SQLite     | rank, value                                                                  | in every index (`WITHOUT ROWID`)       | index search, no sort                     | index search, no temporary B-tree      |
 
 - The fields of the index are in the order of use: the fields compared with `eq` first, then the
   fields of the `orderBy`, in its order. A unique index gets no key column: it would make every
@@ -177,9 +196,9 @@ place in each driver, so the planner of the database matches them.
   250 characters. Keep a big integer that must be unique as a string.
 - Records with big values (a chunk of an upload, a mebibyte in a field). An ordered read never
   fails for their size, and where the index gives the order nothing is sorted. Where the database
-  sorts (a descending order, an order no index has, or a table the planner would rather scan: a
-  new one without statistics, or a condition most of its records match), what the sort holds
-  differs:
+  sorts (an order no index has, an order of several fields in mixed directions, or a table the
+  planner would rather scan: a new one without statistics, or a condition most of its records
+  match), what the sort holds differs:
 
   | Store      | A sort of records with big values                                                                                                                                     |
   | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -197,13 +216,19 @@ place in each driver, so the planner of the database matches them.
   before the window, once more than the failed try. A `select` of small fields does not spare
   the first try: MySQL sorts the columns the statement reads, not the ones it answers. A claim
   (`claimDue`) whose sort fails the same way is done by compare-and-set over such a read. To
-  keep the first try from failing, declare the index of the condition and the order and read
-  ascending, or raise `sort_buffer_size` of the server above the biggest record.
+  keep the first try from failing, declare the index of the condition and the order, or raise
+  `sort_buffer_size` of the server above the biggest record. The store remembers the read that
+  failed by its shape (the table, the conditions and the order, without the place and the
+  window), in the process: the next pages of the same read are sent in two steps at once, so a
+  loop pays the failed try once (5 to 7 ms each on MySQL 8.4 here: 41 pages of one record paid
+  40 of them before, 1 now). After 64 reads of a shape the plain statement is tried once more
+  (a table that got its statistics reads the index again), and an index made on the table
+  (`ensureIndex`) forgets its shapes; at most 64 shapes are kept per store.
 
-- A descending order (`n DESC`, then the key ascending), of a page or of a find without a
-  window, reads the index backward on PostgreSQL and sorts only the ties (incremental sort);
-  SQLite sorts the ties too, the other databases sort the matching records, because the key term
-  runs the other way.
+- A descending order (`n DESC`, then the key descending), of a page or of a find without a
+  window, reads the index backward on PostgreSQL, MySQL and SQLite, without a sort (record-t87;
+  SQL Server and Oracle get the same statement and were not run for it). An order of several
+  fields in mixed directions (`a ASC, b DESC`) is in no index, forward or backward, and sorts.
 - An index made by an older version, or made of a declaration that changed since (another list
   of fields under the same name), stays as it is: no start and no schema command drops an
   index. A SQL store that finds one under the name with another definition says so once at the

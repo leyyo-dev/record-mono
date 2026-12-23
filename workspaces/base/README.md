@@ -240,7 +240,12 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
   a record that leaves an earlier page moves nothing. The SQL stores seek in the statement; the
   stores on `@leyyo/document` hand the place to the document layer, which seeks where the
   database can (the README of the repository, "Keyset pages"; record-t64, record-t73,
-  record-t74). A store of your own gets `after` in `readQuery` and answers it itself.
+  record-t74). A store of your own gets `after` in `readQuery` and answers it itself; a page
+  that comes back with the record of its place is refused as the developer error
+  `leyyo.record.store.ignored-after`, which names the store whose find reads no `after`
+  (record-t85). The key ends the order in the direction of its last field
+  (`storeMatcher.keyDirection(orderBy)`) on the SQL stores and the memory store, ascending on the
+  stores on `@leyyo/document`.
 - **A time the caller gives.** A store whose contract passes the time in (a sender's round read
   from `now()` once, a purge before a given time) gives it as `now` to `claimDue` and `expire`;
   `expire({ field })` removes by an indexed time field that is no TTL, so those records never read

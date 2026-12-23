@@ -21,7 +21,10 @@ export interface SqlSetupTarget {
   readonly create: (name: string) => SqlStoreSetupLike;
   /** The quoted table `items`, and `x` in the schema `docs`: `"items"` and `"docs"."x"`. */
   readonly tables: readonly [string, string];
-  /** The key as the last order term of a paged query: `d."key" ASC`. */
+  /**
+   * The key as the last order term of a query whose last path is ascending: `d."key" ASC`; after
+   * a descending one it is the same with `DESC`.
+   */
   readonly keyOrder: string;
   /**
    * Whether an index of paths ends with the key column: the databases that keep no primary key in
@@ -54,6 +57,8 @@ export interface SqlSetupTarget {
 /** The setup tests of a SQL record store without a server. */
 export function sqlSetupSuite(target: SqlSetupTarget): void {
   const { create } = target;
+  // The key after a descending last path.
+  const keyOrderDesc = target.keyOrder.replace(/ ASC$/, ' DESC');
   describe('setup without a server', () => {
     afterEach(() => {
       recordStores.$testReset();
@@ -153,11 +158,13 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
     };
     const count = (text: string, part: string): number => text.split(part).length - 1;
 
-    test('[record-t62] an ordered find ends its order with the key, once, with a window or without; no order adds none', async () => {
+    test('[record-t62] an ordered find ends its order with the key, once, in the direction of its last path, with a window or without; no order adds none', async () => {
       const { store, sent } = await recorded('paged');
       const items = store.collection('items');
       const orderBy = [{ path: 'rank', direction: 'desc' }] as const;
-      const key = target.keyOrder;
+      // The key runs with the last path: descending here, so an index read backward gives it.
+      const key = keyOrderDesc;
+      assert.notEqual(key, target.keyOrder);
       // Ordered, with a limit, an offset, both or neither: the key is the last term.
       await items.find({ orderBy });
       await items.find({ orderBy, limit: 5 });
@@ -169,16 +176,23 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
         const order = statement.slice(statement.indexOf(' ORDER BY '));
         assert.ok(order.replace(/ (LIMIT|OFFSET|FETCH) .*$/, '').endsWith(`, ${key}`), statement);
       }
-      // Two paths: the key follows both.
+      // Two paths: the key follows both, in the direction of the last one.
       await items.find({ orderBy: [...orderBy, { path: 'name', direction: 'asc' }], limit: 5 });
-      assert.equal(count(sent.splice(0)[0] ?? '', `, ${key}`), 1);
+      const [mixed = ''] = sent.splice(0);
+      assert.equal(count(mixed, `, ${target.keyOrder}`), 1);
+      assert.equal(count(mixed, `, ${key}`), 0);
+      // An ascending order ends with the key ascending.
+      await items.find({ orderBy: [{ path: 'rank', direction: 'asc' }], limit: 5 });
+      const [ascending = ''] = sent.splice(0);
+      assert.equal(count(ascending, `, ${target.keyOrder}`), 1);
+      assert.equal(count(ascending, `, ${key}`), 0);
       // No order, with a window or without: no key, so no sort is added.
       await items.find({ limit: 5 });
       await items.find({ limit: 5, offset: 0 });
       await items.find({ offset: 5 });
       await items.find({});
       for (const statement of sent.splice(0)) {
-        assert.equal(count(statement, key), 0, statement);
+        assert.equal(count(statement, key) + count(statement, target.keyOrder), 0, statement);
       }
     });
 
@@ -292,10 +306,97 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       failures = [overflow];
       await assert.rejects(() => items.find({ where: query.where, limit: 5 }));
       assert.equal(sent.splice(0).length, 1);
-      // The second try failing is the failure of the find.
+      // The second try failing is the failure of the find (another shape: the one above is
+      // remembered, record-t89).
       failures = [overflow, overflow];
-      await assert.rejects(() => items.find(query));
+      await assert.rejects(() => items.find({ ...query, where: [] }));
       assert.equal(sent.splice(0).length, 2);
+      // After a descending last path the key of the second statement is descending too.
+      failures = [overflow];
+      await items.find({ orderBy: [{ path: 'rank', direction: 'desc' }], limit: 5 });
+      assert.ok((sent.splice(0)[1] ?? '').endsWith(', s.k DESC LIMIT 5'));
+    });
+
+    test('[record-t89] a read whose sort failed is remembered by its shape: its next reads go in two steps at once, the plain statement is tried again after 64 of them, and an index made on the table forgets it', async () => {
+      const sent: string[] = [];
+      let failures: unknown[] = [];
+      const database = {
+        isConnected: true,
+        connectionScope: 'process',
+        connect: (): Promise<void> => Promise.resolve(),
+        native: { function: (): void => undefined },
+        mapError: (e: unknown): unknown => e,
+        execute(
+          sql: string,
+        ): Promise<{ rows: readonly Record<string, unknown>[]; affected: number }> {
+          sent.push(sql);
+          const [failure] = failures.splice(0, 1);
+          return failure === undefined
+            ? Promise.resolve({ rows: [], affected: 0 })
+            : // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the error of a driver, as the target gives it
+              Promise.reject(failure);
+        },
+      };
+      const store = create('remembered').attach();
+      Object.defineProperty(store, 'connection', { get: () => database });
+      await store.connect();
+      const orderBy = [{ path: 'rank', direction: 'asc' }] as const;
+      const where = [{ path: 'state', op: 'eq', values: ['x'] }] as const;
+      const isDeferred = (statement: string | undefined): boolean =>
+        (statement ?? '').includes(' s.k ');
+      if (target.sortOverflow === undefined) {
+        // A dialect without the two steps remembers nothing.
+        assert.equal(store.deferring.take(store.collection('items').table, 'x'), false);
+        return;
+      }
+      const overflow = target.sortOverflow();
+      // The first page pays the failed try: the plain statement, then the two steps.
+      failures = [overflow];
+      await store.collection('items').find({ where, orderBy, limit: 5 });
+      assert.deepEqual(sent.splice(0).map(isDeferred), [false, true]);
+      // The next pages of the read (another collection object, a place, another window) are
+      // sent in two steps at once.
+      await store.collection('items').find({
+        where,
+        orderBy,
+        limit: 9,
+        after: { values: [3], key: 'k' },
+      });
+      await store.collection('items').find({ where, orderBy });
+      assert.deepEqual(sent.splice(0).map(isDeferred), [true, true]);
+      // Another order, other conditions or another table are another shape: the plain statement.
+      await store.collection('items').find({ where, orderBy: [{ path: 'n', direction: 'asc' }] });
+      await store.collection('items').find({ orderBy });
+      await store.collection('others').find({ where, orderBy });
+      assert.deepEqual(sent.splice(0).map(isDeferred), [false, false, false]);
+      // After 64 reads in two steps the plain statement is tried once more; failing again, it
+      // is remembered for the next 64.
+      for (let read = 2; read < 64; read++) {
+        await store.collection('items').find({ where, orderBy });
+      }
+      assert.ok(sent.splice(0).every(isDeferred));
+      failures = [overflow];
+      await store.collection('items').find({ where, orderBy });
+      assert.deepEqual(sent.splice(0).map(isDeferred), [false, true]);
+      await store.collection('items').find({ where, orderBy });
+      assert.deepEqual(sent.splice(0).map(isDeferred), [true]);
+      // An index made on the table forgets its shapes: the next read is the plain statement,
+      // and answered, it stays so.
+      await store
+        .collection('items')
+        .ensureIndex({ name: 'ix_state_rank', fields: ['state', 'rank'] });
+      sent.length = 0;
+      await store.collection('items').find({ where, orderBy });
+      await store.collection('items').find({ where, orderBy });
+      assert.deepEqual(sent.splice(0).map(isDeferred), [false, false]);
+      // The memory is bounded: of 65 shapes the oldest is forgotten.
+      const { table } = store.collection('items');
+      for (let shape = 0; shape < 65; shape++) {
+        store.deferring.add(table, `shape ${String(shape)}`);
+      }
+      assert.equal(store.deferring.take(table, 'shape 0'), false);
+      assert.equal(store.deferring.take(table, 'shape 1'), true);
+      assert.equal(store.deferring.take(table, 'shape 64'), true);
     });
 
     test('[record-t76] a page by after compares the keys the order sorts by and the key column last, its parameters in the order of the text', async () => {
@@ -327,14 +428,17 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       for (const key of [...queried('rank'), ...queried('meta.n')]) {
         assert.ok(count(where, key) > 1, `${key}\n${where}`);
       }
-      assert.match(where, new RegExp(`${keyColumn.replace(/[.[\]]/g, '\\$&')} > \\S+\\)\\)$`));
-      assert.equal(count(where, `${keyColumn} > `), 1);
+      // The key runs with the last path, descending here: the rows after the place have a
+      // smaller key.
+      assert.match(where, new RegExp(`${keyColumn.replace(/[.[\]]/g, '\\$&')} < \\S+\\)\\)$`));
+      assert.equal(count(where, `${keyColumn} < `), 1);
+      assert.equal(count(where, `${keyColumn} > `), 0);
       // The order of the statement is the one it had: the paths, then the key.
       assert.ok(
         statement
           .slice(statement.indexOf(' ORDER BY '))
           .replace(/ (LIMIT|OFFSET|FETCH) .*$/, '')
-          .endsWith(`, ${target.keyOrder}`),
+          .endsWith(`, ${keyOrderDesc}`),
         statement,
       );
       // Every parameter the text names is bound, in its order: the values of the place as JSON,
@@ -358,7 +462,73 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       );
       // Without an after no such condition is written.
       await items.find({ orderBy, limit: 5 });
-      assert.equal(count(sent.splice(0)[0] ?? '', `${keyColumn} > `), 0);
+      assert.equal(count(sent.splice(0)[0] ?? '', `${keyColumn} < `), 0);
+      // An ascending last path: the rows after the place have a greater key.
+      const ascending = [{ path: 'rank', direction: 'asc' }] as const;
+      await items.find({ orderBy: ascending, limit: 5, after: { values: [7], key: 'k:9' } });
+      const [forward = ''] = sent.splice(0);
+      assert.equal(count(forward, `${keyColumn} > `), 1);
+      assert.ok(forward.replace(/ (LIMIT|OFFSET|FETCH) .*$/, '').endsWith(`, ${target.keyOrder}`));
+    });
+
+    test('[record-t88] a page after a value of a descending first path is read in two statements: the records that have the field, with a bound on its first key, then, only when they came short, the ones without it', async () => {
+      const row = { key: 'k:1', value: {}, cas: 'c' };
+      const { store, sent, bound } = await recorded('split', [row]);
+      const items = store.collection('items');
+      const d = store.dialect;
+      const [rank = ''] = d.builder(`d.${d.quote('value')}`).keys('rank');
+      const orderBy = [
+        { path: 'rank', direction: 'desc' },
+        { path: 'name', direction: 'asc' },
+      ] as const;
+      const where = [{ path: 'state', op: 'eq', values: ['x'] }] as const;
+      const after = { values: [7, 'b'], key: 'k:9' };
+      const conditions = (statement: string): string =>
+        statement.slice(statement.indexOf(' WHERE '), statement.indexOf(' ORDER BY '));
+      const order = (statement: string): string =>
+        statement.slice(statement.indexOf(' ORDER BY ')).replace(/ (LIMIT|OFFSET|FETCH) .*$/, '');
+      // A page that is full: one statement, of the records that have the field. The bound of
+      // the first key stands before the branches, and no branch reads the records without it.
+      testMatch.same(await items.find({ where, orderBy, limit: 1, after }), [row]);
+      const [full = ''] = sent.splice(0, 1);
+      assert.equal(sent.length, 0, sent.join('\n'));
+      const fullWhere = conditions(full);
+      const boundAt = Math.min(
+        ...[`${rank} <= `, `${rank} >= `].map((b) => fullWhere.indexOf(b)).filter((i) => i > 0),
+      );
+      assert.ok(boundAt < fullWhere.indexOf(' AND (('), fullWhere);
+      assert.equal(count(fullWhere, `${rank} IS NULL`), 0, fullWhere);
+      const [fullParams = []] = bound.splice(0);
+      // A page that comes short (here: no limit): the records without the field follow, in a
+      // second statement of the same conditions and the same order, with no place in it.
+      testMatch.same(await items.find({ where, orderBy, after }), [row, row]);
+      const [valued = '', missing = ''] = sent.splice(0);
+      assert.equal(conditions(valued), fullWhere);
+      const matched = fullWhere.slice(0, boundAt - ' AND '.length);
+      assert.equal(conditions(missing), `${matched} AND ${rank} IS NULL`);
+      assert.equal(order(missing), order(valued));
+      const [, missingParams = []] = bound.splice(0);
+      assert.ok(missingParams.length < fullParams.length);
+      assert.deepEqual(missingParams, fullParams.slice(0, missingParams.length));
+      // With a limit the second statement asks only what is left of it.
+      const two = store.collection('items');
+      await two.find({ where, orderBy, limit: 3, after });
+      const [, rest = ''] = sent.splice(0);
+      assert.ok(conditions(rest).endsWith(`${rank} IS NULL`), rest);
+      assert.notEqual(
+        rest.slice(rest.indexOf(' ORDER BY ')),
+        valued.slice(valued.indexOf(' ORDER BY ')),
+      );
+      assert.match(rest.slice(rest.indexOf(' ORDER BY ') + order(rest).length), /\b2\b/);
+      // After a missing value of a descending first path, and in an ascending order, the rows
+      // after the place are one range: one statement.
+      await items.find({ where, orderBy, after: { values: [undefined, 'b'], key: 'k:9' } });
+      await items.find({
+        where,
+        orderBy: [{ path: 'rank', direction: 'asc' }],
+        after: { values: [7], key: 'k:9' },
+      });
+      assert.equal(sent.splice(0).length, 2);
     });
 
     test('[record-t78] an index of the name whose field list, order of fields or uniqueness is another is named as changed', async () => {

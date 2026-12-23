@@ -70,6 +70,17 @@ export interface SqlPlanTarget {
   /** What the plan says when it sorts for an `ORDER BY`. */
   readonly sort: RegExp;
   /**
+   * Whether the planner sorts a find without a window of the matching rows by choice, in both
+   * directions (PostgreSQL: a bitmap scan and a sort of a tenth of the table), so the plan of a
+   * whole descending read is not asserted.
+   */
+  readonly isWholeSorted?: boolean;
+  /**
+   * What the plan of a descending page by `after` says when the index is read from the place on
+   * (a bound on the order field in the condition of the index), where the plan tells it.
+   */
+  readonly bound?: RegExp;
+  /**
    * The statements that make the index of the fields `state` and `n` as the store made it before
    * the keys of a path had one writer (record-60), under the same name.
    */
@@ -255,6 +266,191 @@ export function sqlPlanSuite(target: SqlPlanTarget): void {
       },
       PLAN_MS,
     );
+
+    test(
+      '[record-t87] a descending page reads the declared index backward without a sort, by a window and by after; the page by after from its place on',
+      async () => {
+        await collection.ensureIndex(index);
+        await run(target.analyze(collection.table));
+        const where = [{ path: 'state', op: 'eq', values: [pagedState] }] as const;
+        const orderBy = [{ path: 'n', direction: 'desc' }] as const;
+        const named = (plan: string): boolean => plan.toLowerCase().includes(index.name);
+        // A window: the index read backward gives the order, the key at its end included.
+        const windowed = await sent((c) => c.find({ where, orderBy, limit: 20, offset: 40 }));
+        const windowedPlan = await target.explain(store, windowed.sql, windowed.params);
+        assert.ok(named(windowedPlan), windowedPlan);
+        assert.doesNotMatch(windowedPlan, target.sort);
+        // A find without a window is the same statement without its window; where the planner
+        // rather sorts every matching row than walks the index for them all, it is its choice.
+        if (target.isWholeSorted !== true) {
+          const whole = await sent((c) => c.find({ where, orderBy }));
+          assert.doesNotMatch(await target.explain(store, whole.sql, whole.params), target.sort);
+        }
+        // A page by after: the same order, read from the place on.
+        const before = await collection.find({ where, orderBy, limit: 40 });
+        const last = before.at(-1);
+        assert.ok(last !== undefined);
+        const after = storeMatcher.position(last, orderBy);
+        const paged = await sent((c) => c.find({ where, orderBy, limit: 20, after }));
+        const plan = await target.explain(store, paged.sql, paged.params);
+        assert.ok(named(plan), plan);
+        assert.doesNotMatch(plan, target.sort);
+        if (target.bound !== undefined) {
+          assert.match(plan, target.bound);
+        }
+        const page = await collection.find({ where, orderBy, limit: 20, after });
+        assert.equal(page.length, 20);
+        assert.deepEqual(
+          page.map((r) => r.key),
+          (await collection.find({ where, orderBy, limit: 20, offset: 40 })).map((r) => r.key),
+        );
+        // The key runs with the order: descending among equal order values.
+        const order = page.map((r) => [Number(r.value['n']), r.key] as const);
+        assert.deepEqual(
+          order,
+          [...order].sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? 1 : -1)),
+        );
+      },
+      PLAN_MS,
+    );
+  });
+
+  describe('descending pages on the database', () => {
+    let made90: RecordStoreSuiteTarget | undefined;
+    let paged: StoreCollection;
+    const SIZE = 26;
+    const keyOf = (i: number): string => `p:${String(i).padStart(2, '0')}`;
+    // Four records without the order field, the others in runs of equal values.
+    const nOf = (i: number): number | undefined => (i < 4 ? undefined : i % 5);
+    const mOf = (i: number): string | undefined =>
+      i % 6 === 0 ? undefined : i % 2 === 0 ? 'x' : 'y';
+    const where = [{ path: 'grp', op: 'eq', values: ['a'] }] as const;
+    const keysOf = (found: readonly StoreRecord[]): string[] => found.map((r) => r.key);
+    /** Every page of `size` by `after`, until one comes short. */
+    const pagesOf = async (orderBy: readonly StoreOrder[], size: number): Promise<string[]> => {
+      const found: StoreRecord[] = [];
+      for (let round = 0; round <= SIZE; round++) {
+        const last = found.at(-1);
+        const page = await paged.find({
+          where,
+          orderBy,
+          limit: size,
+          ...(last === undefined ? {} : { after: storeMatcher.position(last, orderBy) }),
+        });
+        found.push(...page);
+        if (page.length < size) {
+          return keysOf(found);
+        }
+      }
+      return assert.fail('the pages never ended');
+    };
+
+    beforeAll(async () => {
+      made90 = await target.create(`desc_${String(process.pid)}_${String(Date.now())}`);
+      paged = made90.collection;
+      await paged.ensureIndex({ name: 'ix_desc_grp_n', fields: ['grp', 'n'] });
+      // Written in no order of the keys; records of another group stand between them.
+      for (const i of Array.from({ length: SIZE }, (_v, n) => (n * 7 + 3) % SIZE)) {
+        const n = nOf(i);
+        const m = mOf(i);
+        await paged.insert(keyOf(i), {
+          grp: 'a',
+          ...(n === undefined ? {} : { n }),
+          ...(m === undefined ? {} : { m }),
+        });
+        await paged.insert(`q:${String(i).padStart(2, '0')}`, { grp: 'b', n: i % 5 });
+      }
+    }, PLAN_MS);
+
+    afterAll(async () => {
+      if (made90 === undefined) {
+        return;
+      }
+      await made90.dispose?.();
+      await made90.collection.store.close();
+    }, PLAN_MS);
+
+    test(
+      '[record-t90] descending pages hold every record once across page borders, over equal order values and the records without the field; a descending order is the ascending one reversed, the key included',
+      async () => {
+        const ids = Array.from({ length: SIZE }, (_v, i) => i);
+        // Ascending: a missing value first, then the values, the key ascending among equal ones.
+        const ascending = [...ids]
+          .sort((a, b) => (nOf(a) ?? -1) - (nOf(b) ?? -1) || a - b)
+          .map(keyOf);
+        const asc = [{ path: 'n', direction: 'asc' }] as const;
+        const desc = [{ path: 'n', direction: 'desc' }] as const;
+        assert.deepEqual(keysOf(await paged.find({ where, orderBy: asc })), ascending);
+        // Descending is the exact reverse: the key runs with the order.
+        const descending = [...ascending].reverse();
+        assert.deepEqual(keysOf(await paged.find({ where, orderBy: desc })), descending);
+        // Pages cut inside a run of equal values (1, 4, 7), at the border of the values and the
+        // records without the field (22 have it: 11), and inside those (the last page of 5).
+        for (const size of [1, 4, 5, 7, 11, 22, 30]) {
+          assert.deepEqual(await pagesOf(desc, size), descending, `desc by ${String(size)}`);
+          assert.deepEqual(await pagesOf(asc, size), ascending, `asc by ${String(size)}`);
+          // By a window the same records.
+          const windowed: string[] = [];
+          for (let offset = 0; offset < SIZE; offset += size) {
+            windowed.push(
+              ...keysOf(await paged.find({ where, orderBy: desc, limit: size, offset })),
+            );
+          }
+          assert.deepEqual(windowed, descending, `desc window of ${String(size)}`);
+        }
+        // Two paths: the key runs with the last one, and the pages are the whole read. Both
+        // paths reversed, the order is reversed.
+        const orders: StoreOrder[][] = [
+          [
+            { path: 'n', direction: 'desc' },
+            { path: 'm', direction: 'asc' },
+          ],
+          [
+            { path: 'n', direction: 'asc' },
+            { path: 'm', direction: 'desc' },
+          ],
+          [
+            { path: 'n', direction: 'desc' },
+            { path: 'm', direction: 'desc' },
+          ],
+          [
+            { path: 'm', direction: 'desc' },
+            { path: 'n', direction: 'desc' },
+          ],
+        ];
+        const wholes: string[][] = [];
+        for (const orderBy of orders) {
+          const whole = keysOf(await paged.find({ where, orderBy }));
+          assert.deepEqual([...whole].sort(), ids.map(keyOf));
+          for (const size of [1, 4, 9]) {
+            assert.deepEqual(await pagesOf(orderBy, size), whole, JSON.stringify(orderBy));
+          }
+          wholes.push(whole);
+        }
+        assert.deepEqual(wholes[1], [...(wholes[0] ?? [])].reverse());
+        const bothAscending = keysOf(
+          await paged.find({
+            where,
+            orderBy: [
+              { path: 'n', direction: 'asc' },
+              { path: 'm', direction: 'asc' },
+            ],
+          }),
+        );
+        assert.deepEqual(wholes[2], [...bothAscending].reverse());
+        // The place of the last record with the field: only the records without it follow.
+        const lastValued = descending[SIZE - 5];
+        const place = await paged.get(lastValued ?? '');
+        assert.ok(place !== undefined);
+        assert.deepEqual(
+          keysOf(
+            await paged.find({ where, orderBy: desc, after: storeMatcher.position(place, desc) }),
+          ),
+          descending.slice(SIZE - 4),
+        );
+      },
+      PLAN_MS,
+    );
   });
 
   describe('ordered reads of records with big values', () => {
@@ -262,10 +458,10 @@ export function sqlPlanSuite(target: SqlPlanTarget): void {
     let records: StoreCollection;
     const at = (i: number): number => (i * 7) % BIG_TIES;
     const keyOf = (i: number): string => `big-${String(i).padStart(3, '0')}`;
-    /** The keys of the big records in an order of `at` (or `n`), then the key ascending. */
+    /** The keys of the big records in an order of `at` (or `n`), then the key the same way. */
     const expected = (direction: 'asc' | 'desc'): string[] =>
       Array.from({ length: BIG_ROWS }, (_v, i) => i)
-        .sort((a, b) => (direction === 'asc' ? at(a) - at(b) : at(b) - at(a)) || a - b)
+        .sort((a, b) => (direction === 'asc' ? at(a) - at(b) || a - b : at(b) - at(a) || b - a))
         .map(keyOf);
     const keys = (found: readonly StoreRecord[]): string[] => found.map((r) => r.key);
     // `group` and `at` are in the declared index; `other` and `n` hold the same values without one.
@@ -386,6 +582,46 @@ export function sqlPlanSuite(target: SqlPlanTarget): void {
             );
           }
         }
+      },
+      PLAN_MS,
+    );
+
+    test(
+      '[record-t92] of the pages of an ordered read whose sort fails on a row too big for it, only the first pays the failed try',
+      async () => {
+        assert.ok(records instanceof SqlStoreCollection);
+        const owner = records.store;
+        assert.ok(isSqlStore(owner));
+        // A shape no test before read: the order of a field no index has.
+        const query = {
+          where: [{ path: 'other', op: 'eq', values: ['big'] }],
+          orderBy: [{ path: 'dueAt', direction: 'asc' }],
+        } as const;
+        const database = owner.native;
+        const execute = database.execute.bind(database);
+        const statements: string[] = [];
+        database.execute = (sql: string, params: unknown[] = []) => {
+          statements.push(sql);
+          return execute(sql, params);
+        };
+        try {
+          const found = await pagesOf(query, 9);
+          assert.deepEqual(keys(found), expected('asc'));
+        } finally {
+          database.execute = execute;
+        }
+        // Forty records by nine: five pages.
+        const pages = 5;
+        const isTwoSteps = (statement: string): boolean => statement.includes(' s.k ');
+        if (owner.dialect.deferred === undefined) {
+          assert.equal(statements.length, pages);
+          return;
+        }
+        // The database sorts whole rows: the plain statement failed once, on the first page.
+        assert.deepEqual(statements.map(isTwoSteps), [
+          false,
+          ...Array.from({ length: pages }, () => true),
+        ]);
       },
       PLAN_MS,
     );

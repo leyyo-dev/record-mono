@@ -1,5 +1,6 @@
 import {
   storeCheck,
+  storeMatcher,
   type StoreAfter,
   type StoreAny,
   type StoreCondition,
@@ -24,6 +25,14 @@ export interface SqlSelectNode {
   /** The keys below it; empty for the whole value. */
   readonly children: readonly SqlSelectNode[];
 }
+
+/**
+ * The part of the rows after a place that `SqlBuilder.after` writes: `all` of them in one
+ * condition; or, for a place whose rows are read in two statements (`SqlBuilder.isSplit`), the
+ * `valued` ones (the first order field is there: one range of an index, with its bound) and the
+ * `missing` ones (it is not: they come last, whatever their other values).
+ */
+export type SqlAfterPart = 'all' | 'valued' | 'missing';
 
 /** The operators a `SqlBuilder.seek` is asked for. */
 export type SqlSeekOp = 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
@@ -123,17 +132,35 @@ export abstract class SqlBuilder {
   }
 
   /**
+   * Whether the rows after a place are read in two statements: a descending first term after a
+   * value that is there. Its rows are the ones at or below the value and, last, the ones without
+   * the field (NULL keys), which no single range of an index holds; so the first statement reads
+   * the valued rows with a bound on the first key (`after` with `valued`), and the second, only
+   * when the first came short of the limit, the rows without the field (`missing`).
+   */
+  isSplit(orderBy: readonly StoreOrder[], after: StoreAfter): boolean {
+    return orderBy[0]?.direction === 'desc' && after.values[0] !== undefined;
+  }
+
+  /**
    * The rows strictly after a place in the order `order` writes (`StoreQuery.after`): the paths in
    * their directions, a missing value first in `asc` and last in `desc`, then `key` (the key
-   * column) ascending. A row comparison written out, over the keys the order sorts by (`keys`)
-   * and the same keys of each value of the place (`valueKeys`): one branch per key, the keys before
-   * it equal and its own on the far side, and a last one of equal keys and a greater key column.
-   * Joined with OR, so a database that reads ranges of an index reads one per branch; before
-   * them stands the bound of the first key where one comparison says it (`asc` after a value,
-   * `desc` after a missing one), which is where a database that reads no OR from an index starts
-   * its scan. Parameters come in the order of the text.
+   * column) in the direction of the last path (`storeMatcher.keyDirection`). A row comparison
+   * written out, over the keys the order sorts by (`keys`) and the same keys of each value of the
+   * place (`valueKeys`): one branch per key, the keys before it equal and its own on the far
+   * side, and a last one of equal keys and a key column beyond the place's. Joined with OR, so a
+   * database that reads ranges of an index reads one per branch; before them stands the bound of
+   * the first key where one comparison says it (`asc` after a value, `desc` after a missing one,
+   * and `desc` after a value for the `valued` part of a split read, `isSplit`), which is where a
+   * database that reads no OR from an index starts its scan. The `missing` part of a split read
+   * is the rows whose first key is NULL. Parameters come in the order of the text.
    */
-  after(orderBy: readonly StoreOrder[], after: StoreAfter, key: string): string {
+  after(
+    orderBy: readonly StoreOrder[],
+    after: StoreAfter,
+    key: string,
+    part: SqlAfterPart = 'all',
+  ): string {
     const terms = orderBy.map((o, i) => {
       const value = after.values[i];
       return {
@@ -145,6 +172,10 @@ export abstract class SqlBuilder {
     });
     type Term = (typeof terms)[number];
     const first = (t: Term): string => t.keys[0] ?? 'NULL';
+    const [lead] = terms;
+    if (part === 'missing') {
+      return `${lead === undefined ? 'NULL' : first(lead)} IS NULL`;
+    }
     // The keys of a term equal those of its value: the conditions, in the order of the text.
     const equal = (t: Term): string[] =>
       t.of === undefined
@@ -158,8 +189,7 @@ export abstract class SqlBuilder {
       return `${t.keys[j] ?? 'NULL'} ${op} ${t.of?.[j]?.() ?? 'NULL'}`;
     };
     const parts: string[] = [];
-    const [lead] = terms;
-    if (lead?.isAscending === true && lead.of !== undefined) {
+    if (lead?.of !== undefined && (lead.isAscending || part === 'valued')) {
       parts.push(beyond(lead, 0, true));
     } else if (lead?.isAscending === false && lead.of === undefined) {
       parts.push(`${first(lead)} IS NULL`);
@@ -185,12 +215,14 @@ export abstract class SqlBuilder {
           beyond(t, j),
         ]);
       });
-      if (!t.isAscending) {
-        // A missing value is the last of a descending term.
+      if (!t.isAscending && !(i === 0 && part === 'valued')) {
+        // A missing value is the last of a descending term; of the first term it is the
+        // `missing` part of a split read.
         branch(before, () => [`${first(t)} IS NULL`]);
       }
     });
-    branch(terms, () => [`${key} > ${this.param(after.key)}`]);
+    const beyondKey = storeMatcher.keyDirection(orderBy) === 'asc' ? '>' : '<';
+    branch(terms, () => [`${key} ${beyondKey} ${this.param(after.key)}`]);
     parts.push(`(${branches.join(' OR ')})`);
     return parts.join(' AND ');
   }
