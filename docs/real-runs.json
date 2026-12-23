@@ -1,0 +1,132 @@
+{
+  "runs": [
+    {
+      "package": "@leyyo/record",
+      "target": "PostgreSQL 16 (postgres:16-alpine)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 19
+    },
+    {
+      "package": "@leyyo/record-postgres",
+      "target": "PostgreSQL 16 (postgres:16-alpine)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 41
+    },
+    {
+      "package": "@leyyo/record-dynamodb",
+      "target": "DynamoDB Local (amazon/dynamodb-local:latest)",
+      "kind": "emulator",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 32
+    },
+    {
+      "package": "@leyyo/record-mysql",
+      "target": "MySQL 8.4 (mysql:8.4)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 38
+    },
+    {
+      "package": "@leyyo/record-mongodb",
+      "target": "MongoDB 8 (mongo:8)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 38
+    },
+    {
+      "package": "@leyyo/record-oracle",
+      "target": "Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 39
+    },
+    {
+      "package": "@leyyo/record-mssql",
+      "target": "SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 34
+    },
+    {
+      "package": "@leyyo/record",
+      "target": "MySQL 8.4 (mysql:8.4)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 18
+    },
+    {
+      "package": "@leyyo/record-couchdb",
+      "target": "CouchDB 3.5 (couchdb:3.5)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 47
+    },
+    {
+      "package": "@leyyo/record-firestore",
+      "target": "Firestore emulator (gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators)",
+      "kind": "emulator",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 32
+    },
+    {
+      "package": "@leyyo/record",
+      "target": "SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 18
+    },
+    {
+      "package": "@leyyo/record-couchbase",
+      "target": "Couchbase Server 8.0.3 (couchbase/server:8.0.3)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 33
+    },
+    {
+      "package": "@leyyo/record",
+      "target": "Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 18
+    },
+    {
+      "package": "@leyyo/record",
+      "target": "MongoDB 8 (mongo:8)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 18
+    },
+    {
+      "package": "@leyyo/record",
+      "target": "Couchbase Server 8.0.3 (couchbase/server:8.0.3)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "fail",
+      "tests": 18
+    },
+    {
+      "package": "@leyyo/record-cosmos",
+      "target": "Azure Cosmos DB emulator (mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview)",
+      "kind": "emulator",
+      "date": "2026-12-23",
+      "result": "fail",
+      "tests": 33
+    }
+  ]
+}
