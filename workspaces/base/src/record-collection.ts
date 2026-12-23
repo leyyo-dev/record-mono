@@ -13,6 +13,7 @@ import {
   type StoreCondition,
   type StoreDurability,
   type StoreIndex,
+  type StoreAfter,
   type StoreOrder,
   RecordStore,
   type StoreRecord,
@@ -157,6 +158,14 @@ export interface RecordQuery {
   readonly limit: number;
   /** How many matching records to skip first, 0 by default; give an `orderBy` with it. */
   readonly offset?: number;
+  /**
+   * A keyset page: only the records strictly after this place in the order of the query, the
+   * order values and the key of the last record of the page before
+   * (`storeMatcher.position(last, orderBy)`). Only with an `orderBy`, never with an `offset`. A
+   * loop over a set that changes while it is read pages by it: a record that leaves an earlier
+   * page moves nothing, so no record that stays is skipped or read twice.
+   */
+  readonly after?: StoreAfter;
   /**
    * Only these dotted paths of each record (`['startBytes', 'nonce']`), any field, indexed or not;
    * the key and the revision always come. Without it the records are whole.
@@ -742,9 +751,11 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * The pages of an ordered find never skip or repeat a record that did not change: the key of the
    * record is the last term of every order, in every store, so records with equal `orderBy` values
    * keep one place. A record that is written, inserted or removed between two pages may still move
-   * the ones after it by a place, as in every list read by `offset`. A find without an `orderBy`
-   * promises no order, and so no stable pages: no sort is added to it.
-   * @throws {DeveloperError} `leyyo.record.not-indexed`, `leyyo.record.invalid-limit`.
+   * the ones after it by a place, as in every list read by `offset`; a loop over a set that changes
+   * reads its pages by `after` instead (the place of the last record read), which nothing moves. A
+   * find without an `orderBy` promises no order, and so no stable pages: no sort is added to it.
+   * @throws {DeveloperError} `leyyo.record.not-indexed`, `leyyo.record.invalid-limit`,
+   * `leyyo.record.store.invalid-after`.
    */
   async find(query: RecordQuery): Promise<SystemRecord<T>[]> {
     this._limit(query.limit);
@@ -757,6 +768,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
       ...(query.orderBy === undefined ? {} : { orderBy: query.orderBy }),
       limit: query.limit,
       ...(query.offset === undefined ? {} : { offset: query.offset }),
+      ...(query.after === undefined ? {} : { after: query.after }),
       ...(query.select === undefined ? {} : { select: query.select }),
       isConsistent: true,
     });

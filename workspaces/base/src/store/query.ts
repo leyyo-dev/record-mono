@@ -64,6 +64,22 @@ export interface StoreOrder {
 }
 
 /**
+ * A place in the order of an ordered query, for a keyset page (`StoreQuery.after`): the values of a
+ * record at the `orderBy` paths, in their order, and its key. `storeMatcher.position` makes it of a
+ * record the caller holds.
+ */
+export interface StoreAfter {
+  /**
+   * The values at the `orderBy` paths, one per term, as the record has them: any JSON value, and
+   * `undefined` for a missing field. A missing field and a `null` one are two places of the order,
+   * so a caller that sends the place as JSON keeps the `undefined` apart (JSON writes it as `null`).
+   */
+  readonly values: readonly unknown[];
+  /** The key of the record. */
+  readonly key: string;
+}
+
+/**
  * What `find` reads: conditions joined with AND (`StoreOr` for OR), the order and the window.
  *
  * An ordered query is read in a total order: with an `orderBy`, with a `limit` or an `offset` or
@@ -79,6 +95,16 @@ export interface StoreQuery {
   readonly orderBy?: readonly StoreOrder[];
   readonly limit?: number;
   readonly offset?: number;
+  /**
+   * A keyset page: only the records strictly after this place in the total order of the query (the
+   * `orderBy` terms in their directions, then the key ascending, as the store sorts them), so a
+   * loop that hands each page the place of its last record reads every record that stays once,
+   * whatever is written or removed in between; a record that leaves an earlier page moves nothing.
+   * Only with an `orderBy`, and never with an `offset`. The SQL and memory stores read from the
+   * place itself; a document store reads from the first order value and leaves out the records up
+   * to the place (`StoreCollection.find`).
+   */
+  readonly after?: StoreAfter;
   /** Reads its own writes made just before (slower); for tests and read-after-write flows. */
   readonly isConsistent?: boolean;
   /**
@@ -115,10 +141,11 @@ export interface StoreGroupOrder {
 /**
  * What `aggregate` reads: the records that match `where`, grouped by the fields at `groupBy`
  * (one group of all of them when it is empty), with a value of each group per `values`; the groups
- * that match `having`, in the order and the window. The SQL stores end the order of an ordered
- * window with the group keys that `orderBy` does not name, so pages of groups never skip or
- * repeat one; the memory store keeps groups of equal order values as it met them, and a document
- * store sorts groups as its driver does.
+ * that match `having`, in the order and the window. A read of groups with an `orderBy`, a `limit`
+ * or an `offset` comes in a total order in every store: the `groupBy` paths the order does not
+ * name end it, ascending, so groups that are equal in the order never change places and pages of
+ * groups never skip or repeat one (`storeMatcher.hasGroupOrder`). Without the three a read of
+ * groups promises no order.
  */
 export interface StoreGroupQuery {
   readonly where?: readonly StoreWhere[];
@@ -308,9 +335,9 @@ export interface StoreCheck {
    */
   path(path: string): string[];
   /**
-   * Checks the conditions, the order and the window of a query.
+   * Checks the conditions, the order, the window and the place (`after`) of a query.
    * @throws {DeveloperError} `leyyo.record.store.invalid-path`, `leyyo.record.store.invalid-condition`,
-   * `leyyo.record.store.invalid-window`.
+   * `leyyo.record.store.invalid-window`, `leyyo.record.store.invalid-after`.
    */
   query(query: StoreQuery): void;
   /**
@@ -406,6 +433,79 @@ class StoreCheckImpl implements StoreCheck {
         );
       }
     }
+    if (query.after !== undefined) {
+      this._after(query, query.after);
+    }
+  }
+
+  /** Checks the place of a keyset page against the order and the window of its query. */
+  private _after(query: StoreQuery, after: StoreAfter): void {
+    const orderBy = query.orderBy ?? [];
+    const fail = (reason: string, hint: string, fix: string): never => {
+      throw new DeveloperError('leyyo.record.store.invalid-after', reason, {
+        orderBy: orderBy.map((o) => o.path),
+        ...(query.offset === undefined ? {} : { offset: query.offset }),
+        hint,
+        fix,
+      });
+    };
+    const example =
+      "{ orderBy: [{ path: 'createdAt', direction: 'asc' }], limit: 100, after: storeMatcher.position(last, orderBy) }";
+    if (orderBy.length === 0) {
+      fail(
+        'after needs an orderBy',
+        'after is a place in the order of the query; without an orderBy a query promises no order, so no place in it.',
+        `Give the order the pages are read in: ${example}.`,
+      );
+    }
+    if (query.offset !== undefined) {
+      fail(
+        'after and offset never come together',
+        'after says where the page starts by the place of a record, offset by a count of records; together they would mean two starts.',
+        `Leave the offset out and hand each page the place of the last record of the one before: ${example}.`,
+      );
+    }
+    const values: unknown = (after as Partial<StoreAfter> | null)?.values;
+    const key: unknown = (after as Partial<StoreAfter> | null)?.key;
+    if (!Array.isArray(values) || values.length !== orderBy.length) {
+      fail(
+        'after has one value per orderBy term',
+        'The values of after are the values of the last record at the orderBy paths, in their order (undefined for a missing field).',
+        `Make it of the last record with storeMatcher.position(last, orderBy): ${example}.`,
+      );
+    }
+    if (typeof key !== 'string' || key === '') {
+      fail(
+        'after has the key of a record',
+        'The key ends the order of every ordered query, so the place of a record is its order values and its key.',
+        `Make it of the last record with storeMatcher.position(last, orderBy): ${example}.`,
+      );
+    }
+    if (!(values as unknown[]).every((v) => v === undefined || this._isJson(v))) {
+      fail(
+        'the values of after are JSON values, or undefined for a missing field',
+        'A place holds what a record has at the orderBy paths: null, a boolean, a finite number, a string, a list or an object.',
+        `Make it of the last record with storeMatcher.position(last, orderBy): ${example}.`,
+      );
+    }
+  }
+
+  /** Whether a value is one a record holds: JSON, with finite numbers. */
+  private _isJson(value: unknown): boolean {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+      return true;
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value);
+    }
+    if (Array.isArray(value)) {
+      return value.every((v) => this._isJson(v));
+    }
+    return (
+      typeof value === 'object' &&
+      Object.getPrototypeOf(value) === Object.prototype &&
+      Object.values(value).every((v) => this._isJson(v))
+    );
   }
 
   group(query: StoreGroupQuery): void {

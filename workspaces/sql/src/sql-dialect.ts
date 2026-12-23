@@ -32,6 +32,14 @@ export abstract class SqlDialect {
   /** The placeholder of the parameter at a 1-based position: `$1`, `?`, `@p0`, `:1`. */
   abstract placeholder(position: number): string;
 
+  /**
+   * Whether a statement may name one placeholder several times for one bound value (`$1`, `@p0`,
+   * `?1`); `false` by default, for the placeholders that stand for a value each (`?`, and Oracle's
+   * `:1` bound by position). A value a statement names many times is then bound once
+   * (`SqlBuilder.valueKeys`).
+   */
+  readonly hasNamedPlaceholders: boolean = false;
+
   /** A parameter holding JSON text, as a value of the JSON column. */
   abstract jsonParam(placeholder: string): string;
 

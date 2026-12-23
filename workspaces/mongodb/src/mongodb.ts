@@ -62,6 +62,11 @@ export class MongoStoreCollection extends DocumentStoreCollection {
     this._mongo = store;
   }
 
+  /** MongoDB sorts a missing field at the place of `null`: the two are one order value. */
+  protected override orderValue(value: unknown): unknown {
+    return value ?? null;
+  }
+
   /**
    * The collection by `listCollections` and its indexes by `listIndexes` (with `_id_`); MongoDB
    * makes a collection on the first write too, but not its indexes.

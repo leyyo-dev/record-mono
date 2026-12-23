@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "The records of the Leyyo platform: one contract for leyyo's own persistence (keys, revisions, claims, TTL, the clock, the schema) and its stores on every database",
   "keywords": [
     "leyyo",
@@ -60,13 +60,13 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.269",
-    "@leyyo/document": "^2.0.34",
+    "@leyyo/document": "^2.0.46",
     "@leyyo/entity-types": "^2.0.25",
     "@leyyo/util-retry": "^2.0.13"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.269",
-    "@leyyo/document": "^2.0.34",
+    "@leyyo/document": "^2.0.46",
     "@leyyo/document-couchbase": "^2.0.10",
     "@leyyo/document-mongodb": "^2.0.12",
     "@leyyo/entity-types": "^2.0.25",

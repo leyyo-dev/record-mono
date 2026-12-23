@@ -1,4 +1,4 @@
-import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar } from '@leyyo/record';
+import type { StoreAny, StoreGroupValue, StoreIndex, StoreScalar, StoreWhere } from '@leyyo/record';
 import {
   SqlBuilder,
   SqlDialect,
@@ -230,6 +230,7 @@ class PostgresBuilder extends SqlBuilder {
 /** The SQL of PostgreSQL: a `jsonb` column, `$n` placeholders, `FOR UPDATE`, partial indexes. */
 class PostgresDialect extends SqlDialect {
   readonly hasUniqueIndexes = true;
+  override readonly hasNamedPlaceholders = true;
 
   quote(name: string): string {
     return `"${name}"`;
@@ -340,11 +341,47 @@ class PostgresDialect extends SqlDialect {
   }
 
   /**
-   * `pg_get_indexdef` of a current index of paths says `NULLS FIRST` (an older one sorted missing
-   * values last and had no key at its end); the GIN index of a list has not changed.
+   * `pg_get_indexdef` of a current index of paths: `NULLS FIRST` on its fields (an older one sorted
+   * missing values last and had no key at its end), the paths of the fields in their order, the
+   * key column at the end of one that is not unique, `UNIQUE` as declared, and a `WHERE` that
+   * names the paths of the declared conditions (the values of the conditions are not compared:
+   * PostgreSQL rewrites them). The GIN index of a list is told by its one path.
    */
   override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
-    return index.isList === true || String(detail).includes(' NULLS FIRST');
+    const text = String(detail);
+    const at = text.indexOf(' WHERE ');
+    const columns = at === -1 ? text : text.slice(0, at);
+    const fields = index.fields.map((f) => f.split('.').join(','));
+    const same = (a: readonly string[], b: readonly string[]): boolean =>
+      a.length === b.length && a.every((v, i) => v === b[i]);
+    if (index.isList === true) {
+      return same(this._paths(columns), fields.slice(0, 1));
+    }
+    const isUnique = index.unique === true;
+    const conditions = [...new Set(this._wherePaths(index.where ?? []))].sort();
+    return (
+      text.includes(' NULLS FIRST') &&
+      same(this._paths(columns), fields) &&
+      text.startsWith('CREATE UNIQUE ') === isUnique &&
+      columns.trimEnd().endsWith(', key)') === !isUnique &&
+      same(at === -1 ? [] : [...new Set(this._paths(text.slice(at)))].sort(), conditions)
+    );
+  }
+
+  /** The paths a part of an index definition reads, as `#>` writes them: `meta,a`. */
+  private _paths(definition: string): string[] {
+    return [...definition.matchAll(/#> '\{([^}]*)\}'/g)].map((m) => m[1] ?? '');
+  }
+
+  /** The paths the conditions of an index read, as `#>` writes them; those of an `any` and an `or` too. */
+  private _wherePaths(where: readonly StoreWhere[]): string[] {
+    return where.flatMap((part) => {
+      if ('or' in part) {
+        return part.or.flatMap((branch) => this._wherePaths(branch));
+      }
+      const path = ('any' in part ? part.any : part.path).split('.').join(',');
+      return 'any' in part ? [path, ...this._wherePaths(part.where)] : [path];
+    });
   }
 
   isPrimaryKey(constraint: string): boolean {

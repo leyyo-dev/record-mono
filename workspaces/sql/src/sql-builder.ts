@@ -1,9 +1,11 @@
 import {
   storeCheck,
+  type StoreAfter,
   type StoreAny,
   type StoreCondition,
   type StoreGroupValue,
   type StoreHaving,
+  type StoreOrder,
   type StoreScalar,
   type StoreWhere,
 } from '@leyyo/record';
@@ -25,6 +27,12 @@ export interface SqlSelectNode {
 
 /** The operators a `SqlBuilder.seek` is asked for. */
 export type SqlSeekOp = 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
+
+// Stands for the JSON of a value where its keys are written (`SqlBuilder.valueKeys`); every one
+// becomes a parameter of its own, in the order of the text.
+const VALUE_ROOT = '\u0001value\u0001';
+// The key of the value in that JSON.
+const VALUE_KEY = 'v';
 
 // The comparison of each operator a HAVING takes, over a number of a group.
 const HAVING: Readonly<Record<string, string>> = {
@@ -114,6 +122,79 @@ export abstract class SqlBuilder {
       .join(', ');
   }
 
+  /**
+   * The rows strictly after a place in the order `order` writes (`StoreQuery.after`): the paths in
+   * their directions, a missing value first in `asc` and last in `desc`, then `key` (the key
+   * column) ascending. A row comparison written out, over the keys the order sorts by (`keys`)
+   * and the same keys of each value of the place (`valueKeys`): one branch per key, the keys before
+   * it equal and its own on the far side, and a last one of equal keys and a greater key column.
+   * Joined with OR, so a database that reads ranges of an index reads one per branch; before
+   * them stands the bound of the first key where one comparison says it (`asc` after a value,
+   * `desc` after a missing one), which is where a database that reads no OR from an index starts
+   * its scan. Parameters come in the order of the text.
+   */
+  after(orderBy: readonly StoreOrder[], after: StoreAfter, key: string): string {
+    const terms = orderBy.map((o, i) => {
+      const value = after.values[i];
+      return {
+        keys: this.keys(o.path),
+        // The keys of the value of the place; none for a missing one, whose first key is NULL.
+        of: value === undefined ? undefined : this.valueKeys(value),
+        isAscending: o.direction === 'asc',
+      };
+    });
+    type Term = (typeof terms)[number];
+    const first = (t: Term): string => t.keys[0] ?? 'NULL';
+    // The keys of a term equal those of its value: the conditions, in the order of the text.
+    const equal = (t: Term): string[] =>
+      t.of === undefined
+        ? [`${first(t)} IS NULL`]
+        : t.keys.map((k, j) => `${k} = ${t.of?.[j]?.() ?? 'NULL'}`);
+    // A key on the far side of its value: greater in an ascending term, unless the key itself
+    // sorts the other way round (`isKeyDescending`).
+    const beyond = (t: Term, j: number, isInclusive = false): string => {
+      const isGreater = t.isAscending !== this.isKeyDescending(j);
+      const op = `${isGreater ? '>' : '<'}${isInclusive ? '=' : ''}`;
+      return `${t.keys[j] ?? 'NULL'} ${op} ${t.of?.[j]?.() ?? 'NULL'}`;
+    };
+    const parts: string[] = [];
+    const [lead] = terms;
+    if (lead?.isAscending === true && lead.of !== undefined) {
+      parts.push(beyond(lead, 0, true));
+    } else if (lead?.isAscending === false && lead.of === undefined) {
+      parts.push(`${first(lead)} IS NULL`);
+    }
+    const branches: string[] = [];
+    const branch = (before: readonly Term[], write: () => readonly string[]): void => {
+      // Written in the order of the text: the equal terms before, then the conditions of its own.
+      const conditions = [...before.flatMap((t) => equal(t)), ...write()];
+      branches.push(`(${conditions.join(' AND ')})`);
+    };
+    terms.forEach((t, i) => {
+      const before = terms.slice(0, i);
+      if (t.of === undefined) {
+        // After a missing value come the values in `asc`, nothing in `desc`.
+        if (t.isAscending) {
+          branch(before, () => [`${first(t)} IS NOT NULL`]);
+        }
+        return;
+      }
+      t.keys.forEach((_k, j) => {
+        branch(before, () => [
+          ...t.keys.slice(0, j).map((k, e) => `${k} = ${t.of?.[e]?.() ?? 'NULL'}`),
+          beyond(t, j),
+        ]);
+      });
+      if (!t.isAscending) {
+        // A missing value is the last of a descending term.
+        branch(before, () => [`${first(t)} IS NULL`]);
+      }
+    });
+    branch(terms, () => [`${key} > ${this.param(after.key)}`]);
+    parts.push(`(${branches.join(' OR ')})`);
+    return parts.join(' AND ');
+  }
+
   /** A HAVING condition on the number of a group value. */
   having(x: string, having: StoreHaving): string {
     const [first = 0, second = 0] = (having.values ?? []) as number[];
@@ -191,6 +272,53 @@ export abstract class SqlBuilder {
     return typeof value === 'number'
       ? `(${String(value)})`
       : `'${String(value).replaceAll("'", "''")}'`;
+  }
+
+  /**
+   * The keys of a JSON value, as `keys` writes those of a path: each a function that writes the
+   * key once more, for a statement that names it several times: with parameters of its own where
+   * a placeholder stands for one value (`?`), with the one placeholder of the value where it may be
+   * named again (`SqlDialect.hasNamedPlaceholders`). The value is bound as the JSON `{"v": value}` and its keys are
+   * those of the path `v` there (`keysAt`), so the database computes them as it does for a record:
+   * the cut of a long string, the number of a key and the text of a list are the database's own.
+   */
+  protected valueKeys(value: unknown): readonly (() => string)[] {
+    const json = JSON.stringify({ [VALUE_KEY]: value });
+    const bind = (): string => this.param(json, (p) => this.dialect.jsonParam(p));
+    // Bound once where a placeholder may be named again, at its first place in the text.
+    let bound: string | undefined;
+    const root = (): string => (this.dialect.hasNamedPlaceholders ? (bound ??= bind()) : bind());
+    return this.keysAt(VALUE_ROOT, VALUE_KEY).map(
+      (k) => (): string =>
+        k
+          .split(VALUE_ROOT)
+          .map((text, i) => (i === 0 ? text : `${root()}${text}`))
+          .join(''),
+    );
+  }
+
+  /**
+   * The `keys` of a path of the JSON `root` instead of the record's; by default `keys` with the
+   * root swapped. A dialect whose `keys` read the root another way overrides it.
+   */
+  protected keysAt(root: string, path: string): readonly string[] {
+    const outer = this.root;
+    this.root = root;
+    try {
+      return this.keys(path);
+    } finally {
+      this.root = outer;
+    }
+  }
+
+  /**
+   * Whether the key at `index` of a path sorts the other way round than the path (`order`);
+   * `false` by default. A dialect that sorts a key descending for an ascending path says so, so
+   * `after` compares it on the right side.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; dialects override it
+  protected isKeyDescending(_index: number): boolean {
+    return false;
   }
 
   /** A `CASE WHEN test THEN then ELSE false END` in the dialect. */

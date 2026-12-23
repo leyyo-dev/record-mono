@@ -145,6 +145,13 @@ sqlSetupSuite({
   keyOrder: 'd."key" ASC',
   hasKeyInIndex: true,
   hasUniqueIndexes: true,
+  // `columns|uniqueness` of `all_ind_columns` and `all_indexes`: three columns per field, and
+  // the key at the end of an index that is not unique.
+  indexDetail: (index) =>
+    index.unique === true
+      ? `${String(index.fields.length * 3)}|UNIQUE`
+      : `${String(index.fields.length * 3 + 1)}|NONUNIQUE`,
+  hasIndexPaths: false,
   resetDatabases: () => {
     sqls.$testReset();
   },

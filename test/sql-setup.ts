@@ -3,8 +3,8 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { container, DeveloperError, token } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { recordStores } from '@leyyo/record';
-import type { SqlRecordStore } from '@leyyo/record-sql';
+import { recordStores, type StoreIndex } from '@leyyo/record';
+import type { SqlDialect, SqlRecordStore } from '@leyyo/record-sql';
 
 /** The setup of a SQL record store, as the suite drives it. */
 interface SqlStoreSetupLike {
@@ -30,6 +30,18 @@ export interface SqlSetupTarget {
   readonly hasKeyInIndex: boolean;
   /** Whether the dialect has unique indexes. */
   readonly hasUniqueIndexes: boolean;
+  /**
+   * The detail of an index of `schemaQuery`, as the catalog of the database answers it for an
+   * index the store made of these fields (`unique` as declared, no conditions): what
+   * `isCurrentIndex` reads.
+   */
+  readonly indexDetail: (index: StoreIndex, dialect: SqlDialect) => unknown;
+  /**
+   * Whether the catalog tells the paths of an index, so a field list of the same length with
+   * other paths, or the same paths in another order, is told too; else only its length is
+   * (Oracle keeps the expressions of an index where one statement cannot read them).
+   */
+  readonly hasIndexPaths: boolean;
   /** Forgets the databases of `@leyyo/sql` after each test: `sqls.$testReset()`. */
   readonly resetDatabases: () => void;
 }
@@ -104,24 +116,35 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       testMatch.same(calls, ['connect']);
     });
 
-    /** A connected store on a database that records its statements and answers no rows. */
-    const recorded = async (name: string): Promise<{ store: SqlRecordStore; sent: string[] }> => {
+    /**
+     * A connected store on a database that records its statements (and their parameters) and
+     * answers the rows given, none by default.
+     */
+    const recorded = async (
+      name: string,
+      rows: readonly Record<string, unknown>[] = [],
+    ): Promise<{ store: SqlRecordStore; sent: string[]; bound: unknown[][] }> => {
       const sent: string[] = [];
+      const bound: unknown[][] = [];
       const database = {
         isConnected: true,
         connectionScope: 'process',
         connect: (): Promise<void> => Promise.resolve(),
         // What SQLite registers its functions on.
         native: { function: (): void => undefined },
-        execute(sql: string): Promise<{ rows: never[]; affected: number }> {
+        execute(
+          sql: string,
+          params: unknown[] = [],
+        ): Promise<{ rows: readonly Record<string, unknown>[]; affected: number }> {
           sent.push(sql);
-          return Promise.resolve({ rows: [], affected: 0 });
+          bound.push(params);
+          return Promise.resolve({ rows, affected: 0 });
         },
       };
       const store = create(name).attach();
       Object.defineProperty(store, 'connection', { get: () => database });
       await store.connect();
-      return { store, sent };
+      return { store, sent, bound };
     };
     const count = (text: string, part: string): number => text.split(part).length - 1;
 
@@ -154,7 +177,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       }
     });
 
-    test('[record-t63] groups with an ordered window end their order with the group keys the order does not name', async () => {
+    test('[record-t63] groups read with an order, a limit or an offset end their order with the group keys the order does not name', async () => {
       const { store, sent } = await recorded('grouped');
       const items = store.collection('items');
       const query = {
@@ -172,11 +195,126 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       // A group key the order names gets no second term.
       await items.aggregate({ ...query, orderBy: [{ by: 'color', direction: 'desc' }], offset: 3 });
       assert.match(order(), /^ ORDER BY g1 DESC[^,]*, g0 ASC[^,]*$/);
-      // No window: the order as it was given; no order: none added.
+      // An order without a window: the group keys end it all the same (the rule of @leyyo/document).
       await items.aggregate({ ...query, orderBy: [{ by: 'total', direction: 'desc' }] });
-      assert.match(order(), /^ ORDER BY a0 DESC[^,]*$/);
+      assert.match(order(), /^ ORDER BY a0 DESC[^,]*, g0 ASC[^,]*, g1 ASC[^,]*$/);
+      // A window without an order: the group keys are its order.
       await items.aggregate({ ...query, limit: 3, offset: 3 });
+      assert.match(order(), /^ ORDER BY g0 ASC[^,]*, g1 ASC[^,]*$/);
+      await items.aggregate({ ...query, limit: 3 });
+      assert.match(order(), /^ ORDER BY g0 ASC[^,]*, g1 ASC[^,]*$/);
+      // Neither an order nor a window: no order is promised, none is added.
+      await items.aggregate(query);
       assert.doesNotMatch(order(), /g0|g1/);
+    });
+
+    test('[record-t76] a page by after compares the keys the order sorts by and the key column last, its parameters in the order of the text', async () => {
+      const { store, sent, bound } = await recorded('sought');
+      const items = store.collection('items');
+      const d = store.dialect;
+      const column = d.quote('value');
+      const keyColumn = `d.${d.quote('key')}`;
+      const queried = (path: string): readonly string[] => d.builder(`d.${column}`).keys(path);
+      // How many parameters the text names: every `?`, or the numbered ones.
+      const named = (statement: string): number =>
+        d.placeholder(1) === '?'
+          ? count(statement, '?')
+          : new Set(statement.match(/(\$|:|@p|\?)\d+/g) ?? []).size;
+      const orderBy = [
+        { path: 'rank', direction: 'asc' },
+        { path: 'meta.n', direction: 'desc' },
+      ] as const;
+      await items.find({
+        where: [{ path: 'state', op: 'eq', values: ['x'] }],
+        orderBy,
+        limit: 5,
+        after: { values: [7, 'b'], key: 'k:9' },
+      });
+      const [statement = ''] = sent.splice(0);
+      const [params = []] = bound.splice(0);
+      const where = statement.slice(statement.indexOf(' WHERE '), statement.indexOf(' ORDER BY '));
+      // The condition stands on the keys the order sorts by, and ends with the key column.
+      for (const key of [...queried('rank'), ...queried('meta.n')]) {
+        assert.ok(count(where, key) > 1, `${key}\n${where}`);
+      }
+      assert.match(where, new RegExp(`${keyColumn.replace(/[.[\]]/g, '\\$&')} > \\S+\\)\\)$`));
+      assert.equal(count(where, `${keyColumn} > `), 1);
+      // The order of the statement is the one it had: the paths, then the key.
+      assert.ok(
+        statement
+          .slice(statement.indexOf(' ORDER BY '))
+          .replace(/ (LIMIT|OFFSET|FETCH) .*$/, '')
+          .endsWith(`, ${target.keyOrder}`),
+        statement,
+      );
+      // Every parameter the text names is bound, in its order: the values of the place as JSON,
+      // the key last.
+      assert.equal(named(statement), params.length, statement);
+      assert.equal(params.at(-1), 'k:9');
+      const places = params.filter((p) => typeof p === 'string' && p.startsWith('{"v":'));
+      assert.deepEqual([...new Set(places)], ['{"v":7}', '{"v":"b"}']);
+      assert.ok(places.indexOf('{"v":7}') < places.indexOf('{"v":"b"}'));
+      // A missing value of the place is no parameter: its first key is NULL.
+      await items.find({ orderBy, limit: 5, after: { values: [undefined, null], key: 'k:9' } });
+      const [missing = ''] = sent.splice(0);
+      const [missingParams = []] = bound.splice(0);
+      const [rank = ''] = queried('rank');
+      assert.ok(missing.includes(`${rank} IS NULL`), missing);
+      assert.ok(missing.includes(`${rank} IS NOT NULL`), missing);
+      assert.equal(named(missing), missingParams.length, missing);
+      assert.deepEqual(
+        [...new Set(missingParams.filter((p) => typeof p === 'string' && p.startsWith('{"v":')))],
+        ['{"v":null}'],
+      );
+      // Without an after no such condition is written.
+      await items.find({ orderBy, limit: 5 });
+      assert.equal(count(sent.splice(0)[0] ?? '', `${keyColumn} > `), 0);
+    });
+
+    test('[record-t78] an index of the name whose field list, order of fields or uniqueness is another is named as changed', async () => {
+      const index: StoreIndex = {
+        name: 'ix_items_expiry',
+        fields: ['expiresAt', 'state', 'meta.n'],
+      };
+      const { store } = await recorded('drifted');
+      const d = store.dialect;
+      const detail = target.indexDetail(index, d);
+      assert.equal(d.isCurrentIndex(index, detail), true);
+      // Three fields in the database, two declared (and the other way round).
+      const two: StoreIndex = { ...index, fields: ['expiresAt', 'state'] };
+      assert.equal(d.isCurrentIndex(two, detail), false);
+      assert.equal(d.isCurrentIndex(index, target.indexDetail(two, d)), false);
+      assert.equal(d.isCurrentIndex(two, target.indexDetail(two, d)), true);
+      if (target.hasIndexPaths) {
+        // As many fields, another path or another order.
+        assert.equal(
+          d.isCurrentIndex({ ...index, fields: ['expiresAt', 'state', 'meta.m'] }, detail),
+          false,
+        );
+        assert.equal(
+          d.isCurrentIndex({ ...index, fields: ['state', 'expiresAt', 'meta.n'] }, detail),
+          false,
+        );
+      }
+      if (target.hasUniqueIndexes) {
+        const unique: StoreIndex = { name: 'ux_items_code', fields: ['code'], unique: true };
+        const plain: StoreIndex = { name: 'ux_items_code', fields: ['code'] };
+        assert.equal(d.isCurrentIndex(unique, target.indexDetail(unique, d)), true);
+        assert.equal(d.isCurrentIndex(unique, target.indexDetail(plain, d)), false);
+        assert.equal(d.isCurrentIndex(plain, target.indexDetail(unique, d)), false);
+      }
+      // What a start reads of the catalog: the index is there, and named as changed.
+      const rows = [
+        { kind: 'table', name: 'items', detail: null },
+        { kind: 'index', name: index.name, detail },
+      ];
+      const inspected = (await recorded('inspected', rows)).store.collection('items');
+      testMatch.same(await inspected.inspect([index]), {
+        hasCollection: true,
+        indexes: [index.name],
+        changed: [],
+      });
+      testMatch.same((await inspected.inspect([two]))?.changed, [index.name]);
     });
 
     test('[record-t67] an index and the statements of a find write the same expressions of a path, from one place', async () => {

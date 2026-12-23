@@ -127,6 +127,7 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   that works the todo, not by the user yet). The cause was two writers of a field's expression:
   `createIndex` wrote one, the builder's equality and `orderKey` others, and no planner matches
   an index by meaning, only by the expression.
+
   | Store      | The index held                                                      | The equality wrote                                           | The order wrote                                            |
   | ---------- | ------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------- |
   | PostgreSQL | `(value #> '{f}')`, NULLs last                                      | the same (matched)                                           | the same `ASC NULLS FIRST` (not the index's order)         |
@@ -184,6 +185,76 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     as the developer warning `leyyo.record.changed.index` and goes on. The recreate is the
     migrate path's: drop the index in a migration, then `leyyo run core.schema`. An old index
     stays correct; an old unique index still guards (`record-t71`, `record-t72`).
+
+- Keyset pages, index drift, the order of groups (decided 2026-12-23, record-60; decided by
+  proposal, by the session that works the todo, not by the user yet).
+  - `after` on `StoreQuery` and `RecordQuery` is `StoreAfter`, `{ values, key }`: the order
+    values of the last record read, in the order of `orderBy`, and its key.
+    `storeMatcher.position(record, orderBy)` makes it. A missing field is `undefined` (so the
+    place tells missing from `null`, which are two places of the order); the price is that
+    `JSON.stringify` of a place loses it, which the README says. `storeCheck.query` refuses
+    `after` without an `orderBy`, with an `offset`, with another number of values, with an empty
+    key or a value that is no JSON value (`leyyo.record.store.invalid-after`).
+  - SQL (`SqlBuilder.after`): the comparison of rows written out as OR branches, over the keys of
+    `SqlBuilder.keys(path)`, the one writer the `ORDER BY` and the index use; no dialect writes
+    it again. A row value (`(a, b) > (?, ?)`) was not used: the terms have several keys each,
+    mixed directions and NULL for a missing field, which a row comparison does not order. The
+    keys of a value of the place are computed by the database, by the same expressions, of the
+    value bound as JSON (`{"v": value}`, `SqlBuilder.valueKeys` over `keysAt(root, path)`), so
+    no dialect has a second, hand-written encoding of a value that could drift from its keys. A
+    dialect whose placeholders may be named again (`SqlDialect.hasNamedPlaceholders`:
+    PostgreSQL, SQLite, SQL Server) binds a value once; MySQL and Oracle bind it once per place
+    in the text. A missing value is no parameter: its first key is `IS NULL`. Before the
+    branches stands one bound on the first key of the first term, alone (`k >= ?`, or `<=` where
+    the key itself runs backward: Oracle's rank), which is what a planner seeks by; a descending
+    first term after a present value has none, because the missing values (NULL keys) come last
+    there and no single range holds both.
+  - Plans, measured 2026-12-23 on index `(state, n)`, `state = ?` ordered by `n`, a page of 20
+    after a place: PostgreSQL 16 (20 000 rows) `Index Scan using`, index condition
+    `state = ? AND n >= ?`, the 20 ties before the place filtered, 43 shared buffers, 0.06 ms;
+    descending: `Incremental Sort` over `Index Scan Backward` with `state = ?` alone, 920 rows
+    filtered. MySQL 8.4 (20 000 rows) `Index range scan` on the index (`type: range`), no
+    filesort; descending: index lookup by the state and a filesort (as every descending page
+    there). SQLite: the index, no temporary B-tree. SQL Server and Oracle were not run; their
+    statements are checked on the fake database only (`record-t76`), and `record-t77` asserts
+    the plan on each server when it runs.
+  - The document layer has no `after` and no condition on the key (`DocumentQuery` of
+    `@leyyo/document`), so the stores on it cannot write the page. They are not refused: the
+    base answers for every store that leaves `canSeekNatively` false (`StoreCollection.find`,
+    `_readAfter`): an ordered read narrowed to the records at or after the first order value of
+    the place where that is a number or a string (`gte` / `lte`, joined in an `or` with the
+    records of every other type, wherever the store sorts them), `limit` + 100 rows, times four
+    while the place is not passed, the records up to the place dropped in the process. The
+    record of the place is found by its key and its order values where it is still there, so
+    the store's own order decides; else by `storeMatcher.comparePlace` (the order of the memory
+    store) over `orderValue` (MongoDB: a missing field is `null`) and `compareKeys` (code
+    point). What is missing for a real seek there: `after` (or a condition on the key) on
+    `DocumentQuery`, in document-mono. Firestore sorts its keys in the direction of the last
+    order term; its pages passed the shared tests on the emulator, where the record of the place
+    was found or the last term was ascending.
+  - Index drift: `SqlDialect.isCurrentIndex(index, detail)` now compares the field list with
+    what `schemaQuery` reads of the catalog. PostgreSQL: the paths in `pg_get_indexdef`
+    (`#> '{a,b}'`) in order, `, key)` at the end of an index that is not unique,
+    `CREATE UNIQUE`, the set of paths behind `WHERE`. MySQL: the detail became
+    `parts|non-unique|guarded|paths` of `information_schema.STATISTICS` (the path of a part is
+    the last `'$.` of its expression; a `GROUP_CONCAT` cut at `group_concat_max_len` is compared
+    by what came). SQLite: the statement of `sqlite_master` from its columns on equals what
+    `createIndex` writes now. SQL Server: the detail became `columns|definitions` (the
+    definitions of the computed columns, `sys.computed_columns`, by `key_ordinal`); the last
+    `'$...'` of each is its path, and where none is read only the number of columns counts.
+    Oracle: `columns|uniqueness`; the expressions are a `LONG` of `all_ind_expressions`, which
+    the one statement cannot aggregate, so a list of as many other fields is not told there.
+    Seen first on PostgreSQL with file-mono's `expiry` (three fields made, two declared).
+    PostgreSQL, MySQL and SQLite are run (`record-t71`, on the database); SQL Server's and
+    Oracle's catalog forms are written from their documentation and tested on samples
+    (`record-t78`) only.
+  - Groups: `storeMatcher.hasGroupOrder(query)` is true with an `orderBy`, a `limit` or an
+    `offset`; then `storeMatcher.group` (memory) and `readGroups` (SQL) end the order with the
+    `groupBy` keys it does not name, ascending. Before, the SQL stores did so for a window only
+    and the memory store never; `@leyyo/document` has the rule since document-t319
+    (`hasGroupOrder` there), which the document-backed stores get from the layer: the lock file
+    moved to `@leyyo/document` 2.0.46 and its drivers for it, and the ranges of the workspaces
+    (`^2.0.34`, `^2.0.24`) still admit a version without the rule.
 
 ## Tests
 

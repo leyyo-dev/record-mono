@@ -29,6 +29,9 @@ const INDEX_CHARS = 250;
 const RANK = { null: 1, boolean: 2, number: 3, string: 4, array: 5, object: 6 } as const;
 // How many keys a path has in an index.
 const KEYS_PER_FIELD = 3;
+// From this length on the paths of an index may be cut by `group_concat_max_len` (1024 bytes by
+// default; the paths are ASCII), so only their start is compared.
+const PATHS_CUT = 1000;
 // The rank of each name of `JSON_TYPE`.
 const TYPE_RANKS: Readonly<Record<string, number>> = {
   NULL: RANK.null,
@@ -317,13 +320,26 @@ class MysqlDialect extends SqlDialect {
     ];
   }
 
-  /** The table and its indexes in `information_schema`, in the schema or `DATABASE()`. */
+  /**
+   * The table and its indexes in `information_schema`, in the schema or `DATABASE()`. The detail
+   * of an index is `parts|non-unique|guarded|paths`: how many key parts it has, whether it is not
+   * unique, whether its first part is guarded by conditions (`CASE WHEN`), and the JSON path each
+   * part reads, in order (the last path of its expression: the conditions of a guard come first).
+   */
   override schemaQuery(_table: string, name: string, schema: string | undefined): string {
     const db = schema === undefined ? 'DATABASE()' : `'${schema}'`;
+    // The path of a key part: behind the last quote and `$.` of its expression, up to the
+    // backslash that escapes the closing quote there (CHAR(39) is the quote, CHAR(92) the backslash).
+    const path =
+      "SUBSTRING_INDEX(SUBSTRING_INDEX(EXPRESSION, CONCAT(CHAR(39), '$.'), -1), CHAR(92), 1)";
+    const detail =
+      "CONCAT_WS('|', COUNT(*), MAX(NON_UNIQUE), " +
+      "COALESCE(MAX(SEQ_IN_INDEX = 1 AND EXPRESSION LIKE '(case when %'), 0), " +
+      `GROUP_CONCAT(${path} ORDER BY SEQ_IN_INDEX SEPARATOR ','))`;
     return (
       "SELECT 'table' AS kind, TABLE_NAME AS name, NULL AS detail FROM information_schema.TABLES " +
       `WHERE TABLE_SCHEMA = ${db} AND TABLE_NAME = '${name}' ` +
-      "UNION ALL SELECT 'index', INDEX_NAME, COUNT(*) FROM information_schema.STATISTICS " +
+      `UNION ALL SELECT 'index', INDEX_NAME, ${detail} FROM information_schema.STATISTICS ` +
       `WHERE TABLE_SCHEMA = ${db} AND TABLE_NAME = '${name}' GROUP BY INDEX_NAME`
     );
   }
@@ -354,11 +370,31 @@ class MysqlDialect extends SqlDialect {
   }
 
   /**
-   * A current index of paths has three key parts per field (`information_schema.STATISTICS`); an
-   * older one had one. The multi-valued index of a list has not changed.
+   * A current index of paths (the detail of `schemaQuery`) has three key parts per field (an
+   * older one had one), each reading the path of its field, in the order of the fields; it is
+   * unique as declared, and guarded exactly when conditions are declared (the conditions
+   * themselves are not compared). The multi-valued index of a list has not changed.
    */
   override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
-    return index.isList === true || Number(detail) === index.fields.length * KEYS_PER_FIELD;
+    if (index.isList === true) {
+      return true;
+    }
+    const [parts, nonUnique, guarded, ...rest] = String(detail).split('|');
+    const paths = rest.join('|');
+    const expected = index.fields
+      .flatMap((f) =>
+        Array.from({ length: KEYS_PER_FIELD }, () => sqlText.jsonPath(f.split('.')).slice(2)),
+      )
+      .join(',');
+    return (
+      Number(parts) === index.fields.length * KEYS_PER_FIELD &&
+      (nonUnique === '0') === (index.unique === true) &&
+      (guarded === '1') === (index.where !== undefined && index.where.length > 0) &&
+      // MySQL cuts a long GROUP_CONCAT (`group_concat_max_len`): what came is compared.
+      (paths.length >= PATHS_CUT
+        ? expected.startsWith(paths.slice(0, PATHS_CUT))
+        : paths === expected)
+    );
   }
 
   /** Whether the error, or one of its causes, is MySQL's ER_DUP_KEYNAME. */

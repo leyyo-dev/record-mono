@@ -2,7 +2,7 @@
 // store writes, and what it says of an index made with an older definition.
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import type { StoreCollection, StoreIndex } from '@leyyo/record';
+import { storeMatcher, type StoreCollection, type StoreIndex } from '@leyyo/record';
 import type { RecordStoreSuiteFactory, RecordStoreSuiteTarget } from '@leyyo/record-testing';
 import { SqlRecordStore, SqlStoreCollection } from '@leyyo/record-sql';
 
@@ -148,6 +148,26 @@ export function sqlPlanSuite(target: SqlPlanTarget): void {
         assert.ok(current !== undefined);
         assert.ok(current.indexes.map((i) => i.toLowerCase()).includes(index.name));
         assert.deepEqual(current.changed, []);
+        // An index of the name with another field list (three fields made, two declared: what a
+        // changed declaration leaves in a database) is named as changed too. On a table of its
+        // own: a further index on the table of the plans changes what some planners choose.
+        const other = await target.create(`drift_${String(process.pid)}_${String(Date.now())}`);
+        try {
+          assert.ok(other.collection instanceof SqlStoreCollection);
+          const drifted = other.collection;
+          const first: StoreIndex = { name: 'ix_plan_expiry', fields: ['expiresAt', 'state', 'n'] };
+          const declared: StoreIndex = { ...first, fields: ['expiresAt', 'state'] };
+          await drifted.ensureIndex(first);
+          assert.deepEqual((await drifted.inspect([first]))?.changed, []);
+          assert.deepEqual((await drifted.inspect([declared]))?.changed, [first.name]);
+          // Nothing is made over it, and nothing dropped.
+          await drifted.ensureIndex(declared);
+          assert.deepEqual((await drifted.inspect([declared]))?.changed, [first.name]);
+          assert.deepEqual((await drifted.inspect([first]))?.changed, []);
+        } finally {
+          await other.dispose?.();
+          await other.collection.store.close();
+        }
       },
       PLAN_MS,
     );
@@ -194,6 +214,29 @@ export function sqlPlanSuite(target: SqlPlanTarget): void {
           (await collection.find({ where: [{ path: 'state', op: 'eq', values: ['rare'] }] }))
             .length,
           rows / RARE_EVERY,
+        );
+      },
+      PLAN_MS,
+    );
+
+    test(
+      '[record-t77] a page by after reads the declared index from its place on, without a sort, and gives the records an offset gives',
+      async () => {
+        await collection.ensureIndex(index);
+        await run(target.analyze(collection.table));
+        const where = [{ path: 'state', op: 'eq', values: [pagedState] }] as const;
+        const orderBy = [{ path: 'n', direction: 'asc' }] as const;
+        const before = await collection.find({ where, orderBy, limit: 40 });
+        const last = before.at(-1);
+        assert.ok(last !== undefined);
+        const after = storeMatcher.position(last, orderBy);
+        const paged = await sent((c) => c.find({ where, orderBy, limit: 20, after }));
+        const plan = await target.explain(store, paged.sql, paged.params);
+        assert.ok(plan.toLowerCase().includes(index.name), plan);
+        assert.doesNotMatch(plan, target.sort);
+        assert.deepEqual(
+          (await collection.find({ where, orderBy, limit: 20, after })).map((r) => r.key),
+          (await collection.find({ where, orderBy, limit: 20, offset: 40 })).map((r) => r.key),
         );
       },
       PLAN_MS,

@@ -337,6 +337,8 @@ export class MemoryRecordStore extends RecordStore<Data> {
 
 /** A collection of `MemoryRecordStore`. */
 export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> {
+  /** A keyset page is cut of the sorted records here (`readQuery`). */
+  protected override readonly canSeekNatively: boolean = true;
   private readonly _store: MemoryRecordStore;
 
   /** Takes the store and the name. */
@@ -421,9 +423,18 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
           storeMatcher.compare(a.value, b.value, orderBy) ||
           (orderBy.length === 0 || ak === bk ? 0 : ak < bk ? -1 : 1),
       );
+    // A keyset page: the records strictly after the place, in the same order.
+    const { after } = query;
+    const from =
+      after === undefined
+        ? found
+        : found.filter(([key, d]) => {
+            const order = storeMatcher.comparePlace(d.value, after, orderBy);
+            return order > 0 || (order === 0 && key > after.key);
+          });
     return Promise.resolve(
       storeMatcher
-        .window(found, query.offset, query.limit)
+        .window(from, query.offset, query.limit)
         .map(([key, d]) => ({ key, value: copy(d.value), cas: d.cas })),
     );
   }

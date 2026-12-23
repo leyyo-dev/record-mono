@@ -209,22 +209,22 @@ config.get(DelayedSchemaConfig).onStart`; its `false` keeps the start from makin
 
 ### Reading and writing
 
-| Call                                                 | What it does                                                                                                                                |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get(key)`                                           | the record, or `undefined` (also when it expired)                                                                                           |
-| `insertIfAbsent(key, value)`                         | `{ isInserted, record }`: inserts, or returns the record there; an expired one is removed first, under its revision                         |
-| `update(key, value, revision)`                       | replaces at the revision read; `RecordConflictError` (409) when it moved on or is gone                                                      |
-| `remove(key, revision?)`                             | removes at the revision read, or as it is without one; `RecordConflictError` the same way                                                   |
-| `upsert(key, value)`                                 | writes the record whether or not one is there; a lost race reads and writes again                                                           |
-| `modify(key, change)`                                | reads, hands the value to `change`, writes what comes back at that revision (inserts, replaces, or removes on `undefined`); again on a race |
-| `insertMany(entries)`                                | `insertIfAbsent` of each `{ key, value }`, in order: in one transaction, all or none, where the store has them; else one by one (record-t9) |
-| `join(tx)`                                           | the collection inside a transaction of its store (below)                                                                                    |
-| `transaction(work)`                                  | runs `work` with the collection joined to a new transaction of its store                                                                    |
-| `find({ where, orderBy, limit, offset?, select? })`  | the live records; conditions and orders only on indexed fields (`leyyo.record.not-indexed`), `limit` 1 to 1000, a page with `offset`        |
-| `count(where?)`                                      | how many live records match, on indexed fields: the total of a paged list                                                                   |
-| `claimDue({ limit, leaseMs, token?, where?, now? })` | claims the due records atomically (below), at the store's clock or at `now`                                                                 |
-| `expire({ field?, now? })`                           | removes the expired records, or those whose indexed `field` is at or before `now` (the store's clock without it); how many went             |
-| `now()`                                              | the store's clock                                                                                                                           |
+| Call                                                        | What it does                                                                                                                                                                                                            |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get(key)`                                                  | the record, or `undefined` (also when it expired)                                                                                                                                                                       |
+| `insertIfAbsent(key, value)`                                | `{ isInserted, record }`: inserts, or returns the record there; an expired one is removed first, under its revision                                                                                                     |
+| `update(key, value, revision)`                              | replaces at the revision read; `RecordConflictError` (409) when it moved on or is gone                                                                                                                                  |
+| `remove(key, revision?)`                                    | removes at the revision read, or as it is without one; `RecordConflictError` the same way                                                                                                                               |
+| `upsert(key, value)`                                        | writes the record whether or not one is there; a lost race reads and writes again                                                                                                                                       |
+| `modify(key, change)`                                       | reads, hands the value to `change`, writes what comes back at that revision (inserts, replaces, or removes on `undefined`); again on a race                                                                             |
+| `insertMany(entries)`                                       | `insertIfAbsent` of each `{ key, value }`, in order: in one transaction, all or none, where the store has them; else one by one (record-t9)                                                                             |
+| `join(tx)`                                                  | the collection inside a transaction of its store (below)                                                                                                                                                                |
+| `transaction(work)`                                         | runs `work` with the collection joined to a new transaction of its store                                                                                                                                                |
+| `find({ where, orderBy, limit, offset?, after?, select? })` | the live records; conditions and orders only on indexed fields (`leyyo.record.not-indexed`), `limit` 1 to 1000, a page with `offset` or, over a set that changes, with `after` (`storeMatcher.position(last, orderBy)`) |
+| `count(where?)`                                             | how many live records match, on indexed fields: the total of a paged list                                                                                                                                               |
+| `claimDue({ limit, leaseMs, token?, where?, now? })`        | claims the due records atomically (below), at the store's clock or at `now`                                                                                                                                             |
+| `expire({ field?, now? })`                                  | removes the expired records, or those whose indexed `field` is at or before `now` (the store's clock without it); how many went                                                                                         |
+| `now()`                                                     | the store's clock                                                                                                                                                                                                       |
 
 A record comes as `{ key, value, revision }`; the revision is the store's CAS.
 
@@ -233,6 +233,13 @@ A record comes as `{ key, value, revision }`; the revision is the store's CAS.
   paths of each record, indexed or not, with the key and the revision (the document stores push it
   down; the SQL and memory stores leave the rest out after reading), so a record read so can still
   be removed by its revision or without one (entity-t741).
+- **Keyset pages.** `find` with `after` (`{ values, key }` of the last record read:
+  `storeMatcher.position(last, orderBy)`) gives the records strictly after that place in the
+  order of the query; only with an `orderBy`, never with an `offset`
+  (`leyyo.record.store.invalid-after`). A loop over a set that changes while it is read pages so:
+  a record that leaves an earlier page moves nothing. The SQL stores seek in the statement; the
+  stores on `@leyyo/document` read from the place's first order value on and drop the records up
+  to it (the README of the repository, "Keyset pages"; record-t64, record-t73, record-t74).
 - **A time the caller gives.** A store whose contract passes the time in (a sender's round read
   from `now()` once, a purge before a given time) gives it as `now` to `claimDue` and `expire`;
   `expire({ field })` removes by an indexed time field that is no TTL, so those records never read

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (2026-12-23)
+
+keyset pages (after), index drift by field list, group order on every ordered or windowed group read (record-60)
+
 ## 0.1.7 (2026-12-23)
 
 SQL record stores: one writer for a path's keys, so a declared index serves the condition and the order; a changed index definition is reported (record-60)

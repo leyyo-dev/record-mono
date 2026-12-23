@@ -141,7 +141,11 @@ class MssqlBuilder extends SqlBuilder {
    * in an array wrapper tells its type. A string is sorted by its first 250 characters.
    */
   keys(path: string): readonly string[] {
-    const root = this._scopes[this._scopes.length - 1]?.root ?? this.root;
+    return this.keysAt(this._scopes[this._scopes.length - 1]?.root ?? this.root, path);
+  }
+
+  /** The keys of a path of any JSON: the record's (`keys`), or a value's (`valueKeys`). */
+  protected override keysAt(root: string, path: string): readonly string[] {
     const at = sqlText.jsonPath(this.segments(path));
     const first = `SUBSTRING(CAST(JSON_QUERY(${root}, '${at}' WITH ARRAY WRAPPER) AS nvarchar(max)), 2, 1)`;
     const value = `JSON_VALUE(${root}, '${at}' RETURNING nvarchar(max))`;
@@ -356,6 +360,7 @@ class MssqlDialect extends SqlDialect {
   override readonly isTrue = '1 = 1';
   override readonly isFalse = '1 = 0';
   readonly hasUniqueIndexes = false;
+  override readonly hasNamedPlaceholders = true;
 
   quote(name: string): string {
     return `[${name}]`;
@@ -434,12 +439,23 @@ class MssqlDialect extends SqlDialect {
     ];
   }
 
-  /** The table in `sys.tables` and its indexes in `sys.indexes`, by `OBJECT_ID` of the table. */
+  /**
+   * The table in `sys.tables` and its indexes in `sys.indexes`, by `OBJECT_ID` of the table. The
+   * detail of an index is `columns|definitions`: how many key columns it has, then the definition
+   * of each computed one (`sys.computed_columns`), in the order of the key, joined with `|`.
+   */
   override schemaQuery(table: string): string {
+    const columns =
+      'FROM sys.index_columns c WHERE c.object_id = i.object_id AND c.index_id = i.index_id ' +
+      'AND c.key_ordinal > 0';
+    const definitions =
+      "(SELECT STRING_AGG(CAST(cc.definition AS nvarchar(max)), N'|') WITHIN GROUP (ORDER BY c.key_ordinal) " +
+      'FROM sys.index_columns c JOIN sys.computed_columns cc ON cc.object_id = c.object_id ' +
+      'AND cc.column_id = c.column_id WHERE c.object_id = i.object_id AND c.index_id = i.index_id ' +
+      'AND c.key_ordinal > 0)';
     return (
-      `SELECT N'table' AS kind, t.name AS name, NULL AS detail FROM sys.tables t WHERE t.object_id = OBJECT_ID(N'${table}') ` +
-      "UNION ALL SELECT N'index', i.name, (SELECT COUNT(*) FROM sys.index_columns c " +
-      'WHERE c.object_id = i.object_id AND c.index_id = i.index_id AND c.key_ordinal > 0) ' +
+      `SELECT N'table' AS kind, t.name AS name, CAST(NULL AS nvarchar(max)) AS detail FROM sys.tables t WHERE t.object_id = OBJECT_ID(N'${table}') ` +
+      `UNION ALL SELECT N'index', i.name, CONCAT((SELECT COUNT(*) ${columns}), N'|', ${definitions}) ` +
       `FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'${table}') AND i.name IS NOT NULL`
     );
   }
@@ -478,11 +494,28 @@ class MssqlDialect extends SqlDialect {
   }
 
   /**
-   * A current index of paths has three key columns per field (`sys.index_columns`); an older one
-   * had one, a computed column `{index}_0` of `JSON_VALUE`.
+   * A current index of paths (the detail of `schemaQuery`) has three key columns per field (an
+   * older one had one, a computed column `{index}_0` of `JSON_VALUE`), each computed of the path
+   * of its field, in the order of the fields: the last JSON path of its definition. Where a
+   * definition shows no path (a form of `sys.computed_columns` this reads not), only the number
+   * of columns is compared.
    */
   override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
-    return index.isList === true || Number(detail) === index.fields.length * KEY_SUFFIXES.length;
+    if (index.isList === true) {
+      return true;
+    }
+    const [count, ...definitions] = String(detail).split('|');
+    if (Number(count) !== index.fields.length * KEY_SUFFIXES.length) {
+      return false;
+    }
+    const paths = definitions.map((d) => [...d.matchAll(/'(\$[^']*)'/g)].at(-1)?.[1]);
+    if (definitions.length !== Number(count) || paths.some((p) => p === undefined)) {
+      return true;
+    }
+    const expected = index.fields.flatMap((f) =>
+      KEY_SUFFIXES.map(() => sqlText.jsonPath(f.split('.'))),
+    );
+    return paths.every((p, i) => p === expected[i]);
   }
 
   isPrimaryKey(constraint: string): boolean {

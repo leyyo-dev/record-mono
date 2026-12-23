@@ -25,6 +25,7 @@ import {
   type StoreValue,
   type StoreWhere,
   type StoreWriteOptions,
+  storeMatcher,
   storePatcher,
 } from '@leyyo/record';
 import type { SqlBase } from '@leyyo/sql';
@@ -423,6 +424,8 @@ class SqlStoreTransaction implements StoreTransaction {
 export class SqlStoreCollection extends StoreCollection<string> {
   /** `select` is built in the query (`SqlBuilder.select`), so only the paths cross the network. */
   protected override readonly canSelectNatively: boolean = true;
+  /** A keyset page is a condition of the statement (`SqlBuilder.after`). */
+  protected override readonly canSeekNatively: boolean = true;
   private readonly _store: SqlRecordStore;
 
   /**
@@ -643,14 +646,21 @@ export class SqlStoreCollection extends StoreCollection<string> {
    * `offset`) or without: the key is its last order term, so rows with equal order values come
    * in one order on every store, and its pages never skip or repeat a row that did not change
    * (`OFFSET … FETCH` and `LIMIT … OFFSET` are stable only under a unique `ORDER BY`). A query
-   * without an `orderBy` gets no order, with a window or without: no sort is added to it.
+   * without an `orderBy` gets no order, with a window or without: no sort is added to it. A keyset
+   * page (`after`) adds the condition of the rows after the place, over the same keys and the key
+   * column (`SqlBuilder.after`).
    */
   protected async readQuery(query: StoreQuery): Promise<StoreRecord[]> {
     const d = this._dialect;
     const sql = d.builder('d.' + d.quote('value'));
     // In the order of the text, for `?` placeholders; the joins of the paths come last.
     const value = query.select === undefined ? undefined : sql.select(query.select);
-    const where = sql.where(query.where ?? []);
+    const matched = sql.where(query.where ?? []);
+    // A keyset page: the rows after the place, over the keys the order sorts by.
+    const where =
+      query.after === undefined
+        ? matched
+        : `${matched} AND ${sql.after(query.orderBy ?? [], query.after, `d.${d.quote('key')}`)}`;
     const paths = (query.orderBy ?? []).map((o) => sql.order(o.path, o.direction));
     const order = paths.length > 0 ? [...paths, this._keyOrder()] : paths;
     const statement = [
@@ -717,9 +727,10 @@ export class SqlStoreCollection extends StoreCollection<string> {
       ordered.add(alias);
       return d.order(alias, o.direction);
     });
-    // The group keys name a group, so they end the order of a window: pages of groups never skip
-    // or repeat one (as the key does for records, `readQuery`).
-    if (order.length > 0 && (query.limit !== undefined || query.offset !== undefined)) {
+    // The group keys name a group, so they end the order of every read with an order or a window
+    // (`storeMatcher.hasGroupOrder`): groups that are equal in the order never change places, and
+    // pages of groups never skip or repeat one (as the key does for records, `readQuery`).
+    if (storeMatcher.hasGroupOrder(query)) {
       query.groupBy.forEach((_p, i) => {
         const alias = `g${String(i)}`;
         if (!ordered.has(alias)) {

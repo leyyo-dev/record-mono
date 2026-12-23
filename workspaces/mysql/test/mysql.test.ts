@@ -91,6 +91,23 @@ sqlSetupSuite({
   keyOrder: 'd.`key` ASC',
   hasKeyInIndex: false,
   hasUniqueIndexes: true,
+  // `parts|non-unique|guarded|paths` of `information_schema.STATISTICS`, as MySQL 8.4 answers it.
+  indexDetail: (index) =>
+    [
+      index.fields.length * 3,
+      index.unique === true ? 0 : 1,
+      0,
+      index.fields
+        .flatMap((f) => {
+          const path = f
+            .split('.')
+            .map((s) => `"${s}"`)
+            .join('.');
+          return [path, path, path];
+        })
+        .join(','),
+    ].join('|'),
+  hasIndexPaths: true,
   resetDatabases: () => {
     sqls.$testReset();
   },

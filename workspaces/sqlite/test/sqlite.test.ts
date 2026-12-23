@@ -71,6 +71,9 @@ sqlSetupSuite({
   keyOrder: 'd."key" ASC',
   hasKeyInIndex: false,
   hasUniqueIndexes: true,
+  // `sqlite_master.sql`: the statement that made the index, as it was sent.
+  indexDetail: (index, dialect) => dialect.createIndex('"items"', index)[0],
+  hasIndexPaths: true,
   resetDatabases: () => {
     sqls.$testReset();
   },

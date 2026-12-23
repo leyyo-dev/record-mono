@@ -147,6 +147,24 @@ sqlSetupSuite({
   keyOrder: 'd.[key] ASC',
   hasKeyInIndex: false,
   hasUniqueIndexes: false,
+  // `columns|definitions`: the computed columns of the index as `sys.computed_columns` writes
+  // them (the form of SQL Server, not read on a server here: record-60).
+  indexDetail: (index) =>
+    [
+      index.fields.length * 3,
+      ...index.fields.flatMap((f) => {
+        const path = `$${f
+          .split('.')
+          .map((s) => `."${s}"`)
+          .join('')}`;
+        return [
+          `(case when substring(CONVERT([nvarchar](max),json_query([value],'${path}' WITH ARRAY WRAPPER)),(2),(1))=N'"' then (5) end)`,
+          `(case when substring(CONVERT([nvarchar](max),json_query([value],'${path}' WITH ARRAY WRAPPER)),(2),(1)) like N'[-0-9]' then TRY_CAST(json_value([value],'${path}' RETURNING nvarchar(max)) AS [float]) else (0) end)`,
+          `(CONVERT([nvarchar](250),case when substring(CONVERT([nvarchar](max),json_query([value],'${path}' WITH ARRAY WRAPPER)),(2),(1))=N'"' then json_value([value],'${path}' RETURNING nvarchar(max)) else N'' end) collate Latin1_General_100_BIN2_UTF8)`,
+        ];
+      }),
+    ].join('|'),
+  hasIndexPaths: true,
   resetDatabases: () => {
     sqls.$testReset();
   },

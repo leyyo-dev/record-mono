@@ -62,12 +62,81 @@ const page = await uploads.find({
 ```
 
 - A record written, inserted or removed between two pages may move the ones after it by a place,
-  as in every list read by `offset`; a loop that removes what it reads asks for the first page
-  again instead of raising `offset`.
+  as in every list read by `offset`; a loop over a set that changes while it is read pages by
+  `after` instead ("Keyset pages" below).
 - Without an `orderBy` a find promises no order and no stable pages; no sort is added to it, so
   "any 100 that match" stays as cheap as it is. A paged list gives an `orderBy`.
 - An index declared for the condition and the order (`(state, expiresAtMs)`) gives such a page
   without a sort ("Indexes" below).
+
+### Keyset pages
+
+A find with `after` gives the records strictly after a place in the order of the query: the
+`orderBy` fields with their directions, then the key ascending, exactly the order the store
+writes. The place is the order values and the key of the last record read;
+`storeMatcher.position(record, orderBy)` makes it of a record the caller holds. Nothing that
+happens before the place moves the page: a record that leaves an earlier page (removed, expired,
+written to another state), the record of the place itself being removed, an insert before it. No
+record that stays is skipped or read twice, and a record inserted behind the place is read when
+its turn comes.
+
+```ts
+const orderBy = [{ path: 'expiresAtMs', direction: 'asc' }] as const;
+let after: StoreAfter | undefined;
+for (;;) {
+  const page = await uploads.find({
+    where: [{ path: 'state', op: 'eq', values: ['uploading'] }],
+    orderBy,
+    limit: 100,
+    ...(after === undefined ? {} : { after }),
+  });
+  const last = page.at(-1);
+  if (last === undefined) {
+    break;
+  }
+  await work(page); // may remove or rewrite the records of the page
+  after = storeMatcher.position(last, orderBy);
+}
+```
+
+- `after` is `{ values, key }`: one value per `orderBy` term, in its order, and the key of the
+  record. A field the record does not have is `undefined` there (`null` is the JSON `null`, which
+  is another place), so a place kept as JSON (a cursor handed to a client) must keep which values
+  were missing: `JSON.stringify` writes `undefined` in an array as `null`.
+- Only with an `orderBy`; an `offset` together with `after`, a place with another number of
+  values than the order has terms, an empty key or a value that is no JSON value is the developer
+  error `leyyo.record.store.invalid-after`.
+- With a `select`, the place of a record needs the `orderBy` paths among the selected ones.
+- The SQL stores and the memory store of `/testing` answer it in the statement: the comparison of
+  rows, written out term by term over the same key expressions the `ORDER BY` and the index use
+  (the values of the place are bound once, as JSON, and their keys computed by the database). An
+  index declared for the condition and the order is read from the place on, without a sort:
+  PostgreSQL `Index Scan` with `state = ? AND n >= ?` as its index condition (the ties before the
+  place are filtered), MySQL `Index range scan` (`type: range`, no filesort), SQLite an index
+  search without a temporary B-tree. A descending first term after a present value has no such
+  bound (its missing values come last, which no single range names): the index still gives the
+  order, and the rows before the place are filtered.
+- The stores on `@leyyo/document` (MongoDB, Couchbase, Cosmos DB, CouchDB, DynamoDB, Firestore,
+  and `DocumentRecordStore` of any other) have no `after` in the query of the document layer, and
+  no condition on the key. The base reads for them: the ordered records from the first order
+  value of the place on (a number or a string; no bound for a missing value, `null`, a boolean,
+  a list or an object), `limit` + 100 of them and four times as many while the place is not
+  passed, and drops the records up to the place. The answer is the same; the cost grows with the
+  records that share the first order value of the place, and with all the records before it when
+  that value is missing or `null`. The record of the place is found by its key where it is still
+  there. Where it is gone, the place is found by the order values (missing, `null`, `false`,
+  `true`, numbers, strings, lists, objects; on MongoDB a missing field and `null` are one place)
+  and the key by code point: with values of several types at one order field, on a store that
+  sorts the types in another order, records next to such a place can be skipped or read twice.
+  Keep one type per order field there.
+
+### Groups
+
+The groups of an `aggregate` with a `groupBy` come in a total order whenever the query has an
+`orderBy`, a `limit` or an `offset`: the `groupBy` paths the order does not name end it,
+ascending, in every store (the rule of `@leyyo/document`). So groups that are equal in the order
+(the same total) keep their places between two pages, and a window without an order is a window
+of the groups by their keys. A group read with none of the three promises no order.
 
 ## Indexes
 
@@ -108,12 +177,22 @@ place in each driver, so the planner of the database matches them.
   window, reads the index backward on PostgreSQL and sorts only the ties (incremental sort);
   SQLite sorts the ties too, the other databases sort the matching records, because the key term
   runs the other way.
-- An index made by an older version stays as it is: no start and no schema command drops an
+- An index made by an older version, or made of a declaration that changed since (another list
+  of fields under the same name), stays as it is: no start and no schema command drops an
   index. A SQL store that finds one under the name with another definition says so once at the
   start, as the developer warning `leyyo.record.changed.index` (the collection, the indexes, the
   fix), and goes on; such an index is still correct (a unique one still guards) but the finds
   may not read it. To renew it, drop it in a migration and run `leyyo run core.schema`, which
-  makes it with the current definition.
+  makes it with the current definition. What "another definition" compares is what the catalog
+  of the database tells:
+
+  | Store      | Compared with the declaration                                                                            | Not compared                               |
+  | ---------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+  | PostgreSQL | the paths of the fields in their order, the key column at the end, `UNIQUE`, the paths of the conditions | the operators and values of the conditions |
+  | MySQL      | three key parts per field, the path of each part in order, uniqueness, whether it has conditions         | the conditions themselves                  |
+  | SQLite     | the whole statement from its columns on (fields, keys, conditions), `UNIQUE`                             | nothing                                    |
+  | SQL Server | three computed columns per field, the path of each in order                                              | the conditions (it has no unique index)    |
+  | Oracle     | the number of columns (three per field, and the key), uniqueness                                         | the paths: a list of as many other fields  |
 
 ## Commands
 

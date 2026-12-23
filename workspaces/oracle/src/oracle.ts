@@ -150,6 +150,16 @@ class OracleBuilder extends SqlBuilder {
     return this._keys(this._at(this.path(path)));
   }
 
+  /** The keys of a path of any JSON: of a value of a keyset page (`valueKeys`). */
+  protected override keysAt(root: string, path: string): readonly string[] {
+    return this._keys({ root, segments: this.segments(path) });
+  }
+
+  /** The rank is negative, so it sorts descending in an ascending path (`order`). */
+  protected override isKeyDescending(index: number): boolean {
+    return index === 0;
+  }
+
   /**
    * The keys in the order of an index `(rank DESC, number, text)`: ascending as it stands, missing
    * first; descending the other way round. No `NULLS` word: the defaults are the index's own.
@@ -446,14 +456,19 @@ class OracleDialect extends SqlDialect {
     ];
   }
 
-  /** The table in `all_tables` and its indexes in `all_indexes`, of the schema or the current one. */
+  /**
+   * The table in `all_tables` and its indexes in `all_indexes`, of the schema or the current one.
+   * The detail of an index is `columns|uniqueness`: how many columns it has (`all_ind_columns`) and
+   * `UNIQUE` or `NONUNIQUE`. The expressions of its columns are a `LONG` of
+   * `all_ind_expressions`, which no statement of one row per index reads, so the paths are not told.
+   */
   override schemaQuery(_table: string, name: string, schema: string | undefined): string {
     const owner = schema === undefined ? "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')" : `'${schema}'`;
     return (
-      `SELECT 'table' AS "kind", table_name AS "name", TO_NUMBER(NULL) AS "detail" FROM all_tables ` +
+      `SELECT 'table' AS "kind", table_name AS "name", CAST(NULL AS VARCHAR2(64)) AS "detail" FROM all_tables ` +
       `WHERE owner = ${owner} AND table_name = '${name}' UNION ALL SELECT 'index', i.index_name, ` +
-      '(SELECT COUNT(*) FROM all_ind_columns c WHERE c.index_owner = i.owner ' +
-      'AND c.index_name = i.index_name) FROM all_indexes i ' +
+      'TO_CHAR((SELECT COUNT(*) FROM all_ind_columns c WHERE c.index_owner = i.owner ' +
+      "AND c.index_name = i.index_name)) || '|' || i.uniqueness FROM all_indexes i " +
       `WHERE i.table_owner = ${owner} AND i.table_name = '${name}'`
     );
   }
@@ -521,12 +536,21 @@ class OracleDialect extends SqlDialect {
   }
 
   /**
-   * A current index of paths has three columns per field, and the key where `createIndex` adds it
-   * (`all_ind_columns`); an older one had one column per field. The multivalue index of a list
+   * A current index of paths (the detail of `schemaQuery`) has three columns per field, and the
+   * key where `createIndex` adds it; an older one had one column per field. It is unique as
+   * declared. A field list of the same length with other paths is not told: Oracle keeps the
+   * expressions of an index where one statement cannot read them. The multivalue index of a list
    * has not changed.
    */
   override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
-    return index.isList === true || Number(detail) === this._indexColumns(index).length;
+    if (index.isList === true) {
+      return true;
+    }
+    const [count, uniqueness] = String(detail).split('|');
+    return (
+      Number(count) === this._indexColumns(index).length &&
+      (uniqueness === undefined || (uniqueness === 'UNIQUE') === (index.unique === true))
+    );
   }
 
   isPrimaryKey(constraint: string): boolean {

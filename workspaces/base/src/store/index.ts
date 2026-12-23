@@ -43,6 +43,7 @@ export {
   type FilterFieldType,
   type StoreCheck,
   storeCheck,
+  type StoreAfter,
   type StoreAny,
   type StoreOr,
   type StoreCondition,

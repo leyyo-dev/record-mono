@@ -249,6 +249,7 @@ class SqliteBuilder extends SqlBuilder {
  */
 class SqliteDialect extends SqlDialect {
   readonly hasUniqueIndexes = true;
+  override readonly hasNamedPlaceholders = true;
 
   quote(name: string): string {
     return `"${name}"`;
@@ -345,11 +346,23 @@ class SqliteDialect extends SqlDialect {
   }
 
   /**
-   * The text of a current index of paths (`sqlite_master.sql`) holds the rank of the type; an
-   * older one indexed the JSON text of the paths. The primary key's own index has no text.
+   * SQLite keeps the statement that made an index (`sqlite_master.sql`), so a current index of
+   * paths is one whose statement is what `createIndex` writes now, from its columns on: the keys of
+   * its fields in their order, its conditions, and `UNIQUE` as declared. An older one indexed the
+   * JSON text of the paths; one of another field list or other conditions has another text. The
+   * primary key's own index has no text, and a list has no index here.
    */
-  override isCurrentIndex(_index: StoreIndex, detail: unknown): boolean {
-    return typeof detail !== 'string' || detail.includes(CURRENT_INDEX);
+  override isCurrentIndex(index: StoreIndex, detail: unknown): boolean {
+    const [current] = this.createIndex('"t"', index);
+    if (typeof detail !== 'string' || current === undefined) {
+      return true;
+    }
+    const body = (statement: string): string => statement.slice(statement.indexOf(' ('));
+    return (
+      detail.includes(CURRENT_INDEX) &&
+      body(detail) === body(current) &&
+      detail.startsWith('CREATE UNIQUE ') === (index.unique === true)
+    );
   }
 
   /** SQLite names the index of a taken key only for an index of expressions; never the key. */

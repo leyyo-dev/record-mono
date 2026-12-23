@@ -1,6 +1,7 @@
-import type { StoreValue } from './collection.ts';
+import type { StoreRecord, StoreValue } from './collection.ts';
 import {
   storeCheck,
+  type StoreAfter,
   type StoreCondition,
   type StoreGroup,
   type StoreGroupQuery,
@@ -32,8 +33,34 @@ export interface StoreMatcher {
    * false, true, numbers, strings (by UTF-16 code unit), arrays, objects.
    */
   compare(a: StoreValue, b: StoreValue, orderBy: readonly StoreOrder[]): number;
+  /**
+   * The place of a record in the order of a query, for the `after` of the next page
+   * (`StoreQuery.after`): its values at the `orderBy` paths (`undefined` for a missing field) and
+   * its key. The record must hold the `orderBy` paths: one read with a `select` that leaves them
+   * out has no place.
+   */
+  position(record: Pick<StoreRecord, 'key' | 'value'>, orderBy: readonly StoreOrder[]): StoreAfter;
+  /**
+   * The order of a record and a place by the sort keys alone, as `compare`: negative when the
+   * record comes before the place, 0 when its order values are those of the place (a tie, which
+   * the keys decide). With `sortAs`, both sides are compared as it gives them (`undefined` for a
+   * missing field): for a store that sorts two values at one place.
+   */
+  comparePlace(
+    value: StoreValue,
+    after: StoreAfter,
+    orderBy: readonly StoreOrder[],
+    sortAs?: (value: unknown) => unknown,
+  ): number;
   /** The items of the window: `offset` skipped, at most `limit` kept. */
   window<T>(items: readonly T[], offset?: unknown, limit?: number): T[];
+  /**
+   * Whether the groups of the query come in a total order: it has an `orderBy`, a `limit` or an
+   * `offset`. Then the `groupBy` paths the order does not name end it, ascending, in every store,
+   * so groups that are equal in the order never change places between two pages (the rule of
+   * `@leyyo/document`, document-t319).
+   */
+  hasGroupOrder(query: StoreGroupQuery): boolean;
   /**
    * The groups of the records (which already match the query's conditions): grouped, valued,
    * kept by HAVING, sorted and cut to the window, with how many groups match in all.
@@ -76,17 +103,47 @@ class StoreMatcherImpl implements StoreMatcher {
 
   compare(a: StoreValue, b: StoreValue, orderBy: readonly StoreOrder[]): number {
     for (const order of orderBy) {
-      const x = this._valueAt(a, order.path);
-      const y = this._valueAt(b, order.path);
-      let result = this._rank(x) - this._rank(y);
-      if (result === 0 && (typeof x === 'number' || typeof x === 'string')) {
-        result = x < (y as typeof x) ? -1 : x > (y as typeof x) ? 1 : 0;
-      }
+      const result = this._order(this._valueAt(a, order.path), this._valueAt(b, order.path));
       if (result !== 0) {
         return order.direction === 'asc' ? result : -result;
       }
     }
     return 0;
+  }
+
+  position(record: Pick<StoreRecord, 'key' | 'value'>, orderBy: readonly StoreOrder[]): StoreAfter {
+    return {
+      values: orderBy.map((o) => {
+        const value = this._valueAt(record.value, o.path);
+        return value === MISSING ? undefined : structuredClone(value);
+      }),
+      key: record.key,
+    };
+  }
+
+  comparePlace(
+    value: StoreValue,
+    after: StoreAfter,
+    orderBy: readonly StoreOrder[],
+    sortAs: (value: unknown) => unknown = (v) => v,
+  ): number {
+    const seen = (v: unknown): unknown => {
+      const sorted = sortAs(v === MISSING ? undefined : v);
+      return sorted === undefined ? MISSING : sorted;
+    };
+    for (const [i, order] of orderBy.entries()) {
+      const result = this._order(seen(this._valueAt(value, order.path)), seen(after.values[i]));
+      if (result !== 0) {
+        return order.direction === 'asc' ? result : -result;
+      }
+    }
+    return 0;
+  }
+
+  hasGroupOrder(query: StoreGroupQuery): boolean {
+    return (
+      (query.orderBy ?? []).length > 0 || query.limit !== undefined || query.offset !== undefined
+    );
   }
 
   window<T>(items: readonly T[], offset = 0, limit?: number): T[] {
@@ -114,10 +171,20 @@ class StoreMatcherImpl implements StoreMatcher {
       keys: Object.fromEntries(keys.map((k, i) => [`g${String(i)}`, k])),
       values: Object.fromEntries(query.values.map((v) => [v.as, this._value(docs, v)])),
     })) as StoreValue[];
-    const orders = (query.orderBy ?? []).map((o) => {
+    const orders: StoreOrder[] = (query.orderBy ?? []).map((o) => {
       const at = query.groupBy.indexOf(o.by);
       return { path: at === -1 ? `values.${o.by}` : `keys.g${String(at)}`, direction: o.direction };
     });
+    // The group keys name a group, so they end the order: groups of equal order values would
+    // come as their first records were met, which no store promises.
+    if (this.hasGroupOrder(query)) {
+      const named = new Set(orders.map((o) => o.path));
+      orders.push(
+        ...query.groupBy.flatMap((_p, i): StoreOrder[] =>
+          named.has(`keys.g${String(i)}`) ? [] : [{ path: `keys.g${String(i)}`, direction: 'asc' }],
+        ),
+      );
+    }
     const having: StoreCondition[] = (query.having ?? []).map((h) => ({
       path: `values.${h.as}`,
       op: h.op,
@@ -272,6 +339,15 @@ class StoreMatcherImpl implements StoreMatcher {
       case 'not-exists':
         return isObject(x) && !values.every((k) => Object.hasOwn(x, k as string));
     }
+  }
+
+  /** The order of two values (or `MISSING`) in the collation: by rank, then numbers and strings. */
+  private _order(x: unknown, y: unknown): number {
+    const result = this._rank(x) - this._rank(y);
+    if (result === 0 && (typeof x === 'number' || typeof x === 'string')) {
+      return x < (y as typeof x) ? -1 : x > (y as typeof x) ? 1 : 0;
+    }
+    return result;
   }
 
   /** The collation rank of SQL++: missing, null, false, true, numbers, strings, arrays, objects. */

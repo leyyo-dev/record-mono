@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-12-23)
+
+keyset pages (after), index drift by field list, group order on every ordered or windowed group read (record-60)
+
 ## 0.1.2 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

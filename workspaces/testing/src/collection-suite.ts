@@ -6,6 +6,8 @@ import {
   RecordCollection,
   RecordConflictError,
   recordStores,
+  storeMatcher,
+  type StoreAfter,
   type StoreTransaction,
   type RecordCollectionOptions,
   type RecordStore,
@@ -408,6 +410,57 @@ export function recordCollectionSuite(create: RecordCollectionSuiteFactory): voi
         ...keys.filter((_k, i) => i % 2 === 0),
         ...keys.filter((_k, i) => i % 2 === 1),
       ]);
+    });
+
+    test('[record-t64] a loop by after reads a set that shrinks while it is read: every record once, the expired ones never, an offset with it refused', async () => {
+      const records = await define('sought', {
+        ttl: 'expiresAt',
+        indexes: [{ name: 'state', fields: ['state', 'n'] }],
+      });
+      const now = await records.now();
+      const keys = Array.from({ length: 12 }, (_v, i) => `k${String(i).padStart(2, '0')}`);
+      for (const key of keys) {
+        // Two values of n, so every page ends among equal order values.
+        await records.insertIfAbsent(key, { state: 'x', n: Number(key.slice(1)) % 2 });
+      }
+      await records.insertIfAbsent('old', { state: 'x', n: 0, expiresAt: now - 1_000 });
+      await records.insertIfAbsent('other', { state: 'y', n: 0 });
+      const where = [{ path: 'state', op: 'eq' as const, values: ['x'] }];
+      const orderBy = [{ path: 'n', direction: 'asc' as const }];
+      const read: string[] = [];
+      let after: StoreAfter | undefined;
+      // Never more records than there are: a loop that repeated one would end here.
+      while (read.length <= keys.length) {
+        const page = await records.find({
+          where,
+          orderBy,
+          limit: 5,
+          ...(after === undefined ? {} : { after }),
+        });
+        const last = page.at(-1);
+        if (last === undefined) {
+          break;
+        }
+        read.push(...page.map((r) => r.key));
+        after = storeMatcher.position(last, orderBy);
+        // What the loop does with a page: its records leave the set (the last one too).
+        for (const record of page) {
+          await records.remove(record.key, record.revision);
+        }
+      }
+      assert.deepEqual(read, [
+        ...keys.filter((_k, i) => i % 2 === 0),
+        ...keys.filter((_k, i) => i % 2 === 1),
+      ]);
+      assert.equal(await records.count(where), 0);
+      await assert.rejects(
+        records.find({ where, orderBy, limit: 5, offset: 5, after: { values: [0], key: 'k00' } }),
+        DeveloperError,
+      );
+      await assert.rejects(
+        records.find({ where, limit: 5, after: { values: [], key: 'k00' } }),
+        DeveloperError,
+      );
     });
 
     test('[entity-t742] claims and expires at a time the caller gives, and removes a record without its revision', async () => {

@@ -7,7 +7,10 @@ import {
   StoreExistsError,
   StoreMissingError,
   StoreUnavailableError,
+  storeMatcher,
+  type StoreAfter,
   type StoreCollection,
+  type StoreOrder,
   type StoreWhere,
 } from '@leyyo/record';
 
@@ -40,6 +43,41 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
 
   const keys = async (...where: StoreWhere[]): Promise<string[]> =>
     (await col.find({ where, isConsistent: true })).map((r) => r.key).sort();
+
+  /**
+   * The keys of every page of a query read by `after`, each page from the place of the last
+   * record of the one before; `between` runs after each page that is full, with its keys.
+   */
+  const pagedAfter = async (
+    where: readonly StoreWhere[],
+    orderBy: readonly StoreOrder[],
+    limit: number,
+    between?: (page: readonly string[], round: number) => Promise<void>,
+  ): Promise<string[]> => {
+    const found: string[] = [];
+    let after: StoreAfter | undefined;
+    // A store that ignored `after` would give the first page for ever.
+    for (let round = 0; round < 100; round++) {
+      const page = await col.find({
+        where,
+        orderBy,
+        limit,
+        ...(after === undefined ? {} : { after }),
+        isConsistent: true,
+      });
+      found.push(...page.map((r) => r.key));
+      const last = page.at(-1);
+      if (last === undefined || page.length < limit) {
+        return found;
+      }
+      after = storeMatcher.position(last, orderBy);
+      await between?.(
+        page.map((r) => r.key),
+        round,
+      );
+    }
+    assert.fail(`the pages by after never ended: ${found.slice(0, 20).join(', ')}`);
+  };
 
   beforeAll(async () => {
     target = await create(`suite_${String(process.pid)}_${String(Date.now())}`);
@@ -292,6 +330,191 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
           direction === 'asc' ? [...even, ...odd] : [...odd, ...even],
         );
       }
+    });
+
+    test(`[record-t73] pages by after hold every record once in the order of the query: over ties, mixed directions, missing and null values`, async () => {
+      // In the order of `g` ascending (missing, null, the numbers), ties by key. One type per
+      // field: how values of different types sort among each other is the store's own.
+      const g = [undefined, undefined, null, null, 1, 1, 1, 2, 2, 3, 3, 4];
+      const s = ['x', 'y', 'y', 'x', undefined, 'x', 'y', null, 'x', 'y', 'x', 'x'];
+      const ids = g.map((_v, i) => `ks:${String(i).padStart(2, '0')}`);
+      // Written in no order of the keys.
+      for (const i of ids.map((_id, n) => (n * 5 + 2) % ids.length)) {
+        await col.upsert(ids[i] ?? '', {
+          t: 'ks',
+          ...(g[i] === undefined ? {} : { g: g[i] }),
+          ...(s[i] === undefined ? {} : { s: s[i] }),
+        });
+      }
+      const where = [{ path: 't', op: 'eq', values: ['ks'] }] as const;
+      const orders: StoreOrder[][] = [
+        [{ path: 'g', direction: 'asc' }],
+        [{ path: 'g', direction: 'desc' }],
+        [
+          { path: 'g', direction: 'asc' },
+          { path: 's', direction: 'desc' },
+        ],
+        [
+          { path: 'g', direction: 'desc' },
+          { path: 's', direction: 'asc' },
+        ],
+        [
+          { path: 's', direction: 'desc' },
+          { path: 'g', direction: 'asc' },
+        ],
+      ];
+      for (const orderBy of orders) {
+        const whole = (await col.find({ where, orderBy, isConsistent: true })).map((r) => r.key);
+        testMatch.same([...whole].sort(), ids);
+        for (const limit of [1, 5]) {
+          // The pages, one after the other, are the whole read: none skipped, none repeated.
+          testMatch.same(await pagedAfter(where, orderBy, limit), whole);
+        }
+      }
+      // The order itself: a missing value first, the key last, ascending.
+      testMatch.same(await pagedAfter(where, orders[0] ?? [], 5), ids);
+      // The last place of all has nothing after it.
+      const [asc = []] = orders;
+      const all = await col.find({ where, orderBy: asc, isConsistent: true });
+      const last = all.at(-1);
+      assert.ok(last !== undefined);
+      testMatch.same(
+        await col.find({
+          where,
+          orderBy: asc,
+          after: storeMatcher.position(last, asc),
+          isConsistent: true,
+        }),
+        [],
+      );
+      // Without a limit: every record after the place. With a select: only its paths come, the
+      // order values place the records all the same.
+      const third = all[2];
+      assert.ok(third !== undefined);
+      const rest = await col.find({
+        where,
+        orderBy: asc,
+        after: storeMatcher.position(third, asc),
+        select: ['s'],
+        isConsistent: true,
+      });
+      testMatch.same(
+        rest.map((r) => r.key),
+        ids.slice(3),
+      );
+      testMatch.same(
+        rest.map((r) => r.value),
+        s.slice(3).map((v) => (v === undefined ? {} : { s: v })),
+      );
+    });
+
+    test(`[record-t74] a record that leaves an earlier page, or the record of the place itself, moves no page by after: nothing skipped, nothing repeated`, async () => {
+      const ids = Array.from({ length: 14 }, (_v, i) => `kl:${String(i).padStart(2, '0')}`);
+      for (const i of ids.map((_id, n) => (n * 3 + 1) % ids.length)) {
+        // Two order values of seven records each: every page is cut inside a run of equal ones.
+        await col.upsert(ids[i] ?? '', { t: 'kl', rank: i < 7 ? 1 : 2 });
+      }
+      const where = [{ path: 't', op: 'eq', values: ['kl'] }] as const;
+      const orderBy = [{ path: 'rank', direction: 'asc' }] as const;
+      const found = await pagedAfter(where, orderBy, 4, async (page, round) => {
+        if (round === 0) {
+          // The first record read is removed, and the second leaves the conditions.
+          await col.remove(page[0] ?? '');
+          await col.upsert(page[1] ?? '', { t: 'gone', rank: 1 });
+        }
+        if (round === 1) {
+          // The record of the place itself is removed: the next page still starts behind it.
+          await col.remove(page.at(-1) ?? '');
+        }
+        if (round === 2) {
+          // A record written before the place is not read; one behind it is.
+          await col.upsert('kl:00a', { t: 'kl', rank: 1 });
+          await col.upsert('kl:99', { t: 'kl', rank: 2 });
+        }
+      });
+      // Every record of the start once, in order, and the one written behind the place.
+      testMatch.same(found, [...ids, 'kl:99']);
+      // By offset the same loop skips records: the ones that left moved the others up.
+      const byOffset: string[] = [];
+      for (let offset = 0; offset < 20; offset += 4) {
+        const page = await col.find({ where, orderBy, limit: 4, offset, isConsistent: true });
+        byOffset.push(...page.map((r) => r.key));
+        if (offset === 0) {
+          await col.remove(page[0]?.key ?? '');
+        }
+      }
+      assert.ok(!byOffset.includes('kl:05'), byOffset.join(', '));
+    });
+
+    test(`[record-t75] after is refused without an orderBy, with an offset, and with a place that is not one of the order`, async () => {
+      const orderBy = [{ path: 'rank', direction: 'asc' }] as const;
+      const after = { values: [1], key: 'kl:02' };
+      const refused = async (query: Parameters<StoreCollection['find']>[0]): Promise<void> => {
+        const error = await col.find(query).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        assert.ok(error instanceof DeveloperError);
+        assert.equal(error.code, 'leyyo.record.store.invalid-after');
+      };
+      await refused({ after });
+      await refused({ orderBy, after, offset: 0 });
+      await refused({ orderBy, after, limit: 5, offset: 10 });
+      // One value per order term, and a key.
+      await refused({ orderBy, after: { values: [], key: 'kl:02' } });
+      await refused({ orderBy, after: { values: [1, 2], key: 'kl:02' } });
+      await refused({ orderBy, after: { values: [1], key: '' } });
+      await refused({ orderBy, after: { values: [Number.NaN], key: 'kl:02' } });
+      // The place of a record holds its order values (undefined for a missing one) and its key.
+      testMatch.same(
+        storeMatcher.position({ key: 'a', value: { rank: 2, at: { day: null } } }, [
+          ...orderBy,
+          { path: 'at.day', direction: 'desc' },
+          { path: 'none', direction: 'asc' },
+        ]),
+        { values: [2, null, undefined], key: 'a' },
+      );
+    });
+
+    test(`[record-t65] groups read with an order, a limit or an offset end their order with the group keys the order does not name`, async () => {
+      // Six groups of one total each, written in no order of their keys.
+      const names = ['d', 'a', 'f', 'c', 'e', 'b'];
+      for (const [i, name] of names.entries()) {
+        await col.upsert(`gt:${name}:1`, { t: 'gt', c: name, half: i % 2 === 0 ? 'x' : 'y', n: 1 });
+        await col.upsert(`gt:${name}:2`, { t: 'gt', c: name, half: i % 2 === 0 ? 'x' : 'y', n: 2 });
+      }
+      const where = [{ path: 't', op: 'eq', values: ['gt'] }] as const;
+      const values = [{ as: 'total', fn: 'sum', path: 'n' }] as const;
+      const read = async (
+        query: Omit<Parameters<StoreCollection['aggregate']>[0], 'where' | 'values' | 'groupBy'>,
+        groupBy: readonly string[] = ['c'],
+      ): Promise<string[]> =>
+        (await col.aggregate({ where, groupBy, values, isConsistent: true, ...query })).groups.map(
+          (group) => group.keys.join(''),
+        );
+      const sorted = [...names].sort();
+      // Every total is 3: the order by it is decided by the group key, ascending.
+      testMatch.same(await read({ orderBy: [{ by: 'total', direction: 'desc' }] }), sorted);
+      // A limit or an offset alone, without an order.
+      testMatch.same(await read({ limit: 4 }), sorted.slice(0, 4));
+      testMatch.same(await read({ offset: 2 }), sorted.slice(2));
+      // Pages of groups hold every group once.
+      const pages: string[] = [];
+      for (let offset = 0; offset < names.length; offset += 4) {
+        pages.push(
+          ...(await read({ orderBy: [{ by: 'total', direction: 'asc' }], limit: 4, offset })),
+        );
+      }
+      testMatch.same(pages, sorted);
+      // Two group keys, the order names the second: the first ends it.
+      testMatch.same(await read({ orderBy: [{ by: 'half', direction: 'desc' }] }, ['c', 'half']), [
+        'ay',
+        'by',
+        'cy',
+        'dx',
+        'ex',
+        'fx',
+      ]);
     });
 
     test(`[entity-t99] creates an index once`, async () => {

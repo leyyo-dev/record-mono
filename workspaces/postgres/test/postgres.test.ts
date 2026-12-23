@@ -117,6 +117,15 @@ sqlSetupSuite({
   keyOrder: 'd."key" ASC',
   hasKeyInIndex: true,
   hasUniqueIndexes: true,
+  // `pg_get_indexdef` of an index of paths, as PostgreSQL 16 writes it.
+  indexDetail: (index) =>
+    `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX ${index.name} ON public.items USING btree (` +
+    [
+      ...index.fields.map((f) => `((value #> '{${f.split('.').join(',')}}'::text[])) NULLS FIRST`),
+      ...(index.unique === true ? [] : ['key']),
+    ].join(', ') +
+    ')',
+  hasIndexPaths: true,
   resetDatabases: () => {
     sqls.$testReset();
   },
