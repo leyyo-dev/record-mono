@@ -3,6 +3,7 @@ import { testTool } from '@leyyo/core/testing';
 import { DocumentFirestore } from '@leyyo/document-firestore';
 import { recordStoreSuite, type RecordStoreSuiteFactory } from '@leyyo/record-testing';
 import { FirestoreRecordStore } from '@leyyo/record-firestore';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against the emulator when FIRESTORE_EMULATOR_HOST is set; skipped otherwise. Each run uses a
 // project id of its own.
@@ -28,6 +29,11 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(host === undefined)(
   'firestore',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record-firestore',
+      target: 'Firestore emulator (gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators)',
+      kind: 'emulator',
+    });
     recordStoreSuite(2, create);
   },
   120_000,

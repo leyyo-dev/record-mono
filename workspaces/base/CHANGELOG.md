@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 0.1.11 (2026-12-23)
 
 record: a store or database attached after the host's bootstrap is opened, checked and closed by the host (record-39)

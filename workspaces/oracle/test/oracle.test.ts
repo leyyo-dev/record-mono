@@ -11,6 +11,7 @@ import {
 import { OracleRecordStore } from '@leyyo/record-oracle';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlOracle } from '@leyyo/sql-oracle';
+import { vitestKit } from '@leyyo/test/vitest';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_ORACLE_HOST is set, with the other SQL_ORACLE_* keys of the
@@ -49,11 +50,21 @@ const create: RecordStoreSuiteFactory = async (name) => {
 };
 
 describe.skipIf(!isSet)('oracle', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-oracle',
+    target: 'Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)',
+    kind: 'container',
+  });
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);
 });
 
 describe.skipIf(!isSet)('what is particular to Oracle', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-oracle',
+    target: 'Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)',
+    kind: 'container',
+  });
   test('[entity-t493] an empty string is a string, not NULL; a path never steps into an array', async () => {
     const target = await create(`oracle_${String(process.pid)}_${String(Date.now())}`);
     const col = target.collection;

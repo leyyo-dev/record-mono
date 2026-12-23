@@ -7,6 +7,7 @@ import { MemoryRecordStore } from '@leyyo/record/testing';
 import { PostgresRecordStore } from '@leyyo/record-postgres';
 import { RecordCollection, RecordsConfig } from '@leyyo/record';
 import { SqlPostgres } from '@leyyo/sql-postgres';
+import { vitestKit } from '@leyyo/test/vitest';
 
 const SERVER_MS = 120_000;
 const CLAIMS = { due: 'dueAt', token: 'claim', until: 'claimUntil' } as const;
@@ -277,6 +278,11 @@ describe('ensure', () => {
 describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
   'schema steps on postgres',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record',
+      target: 'PostgreSQL 16 (postgres:16-alpine)',
+      kind: 'container',
+    });
     test(
       '[entity-t739] core.schema makes the tables and indexes on PostgreSQL, and a strict start passes after it',
       async () => {

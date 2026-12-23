@@ -93,6 +93,12 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   `ly-dynamodb`, `ly-cosmos` (it does not check the key) and `ly-couchdb`. SQL Server runs emulated on Apple
   silicon, so the server tests of `workspaces/base` need `--no-file-parallelism` on it.
 
+- A run against the real servers is recorded in `docs/real-runs.json`: every suite gated on a
+  server's keys says what it runs against (`vitestKit.useRealRun(...)` of `@leyyo/test/vitest`,
+  first in its `describe`). Record with a full run, the server keys set and `LEYYO_REAL_RUNS=1`
+  (`LEYYO_REAL_RUNS=1 npm test`), never with a filter (`-t`, one file): the line counts the tests
+  that ran. Without the switch nothing is written.
+
 - The local Couchbase is shared with other projects: only `leyyo_test`, never `infra` or
   `infra_test`. In `workspaces/base` the drivers are dev dependencies of the tests only; its
   `src` never imports them.

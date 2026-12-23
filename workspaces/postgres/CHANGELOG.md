@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 0.1.4 (2026-12-16)
 
 Postgres: the commit error carries connection and driver (dsr.10.4)

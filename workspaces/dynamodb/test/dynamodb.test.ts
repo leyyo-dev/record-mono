@@ -4,6 +4,7 @@ import { DocumentDynamodb } from '@leyyo/document-dynamodb';
 import { dynamodb } from '@leyyo/document-dynamodb/sdk';
 import { recordStoreSuite, type RecordStoreSuiteFactory } from '@leyyo/record-testing';
 import { DynamoRecordStore } from '@leyyo/record-dynamodb';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against DynamoDB Local when DOCUMENT_DYNAMODB_ENDPOINT is set; skipped otherwise. Each run
 // uses a table prefix of its own and deletes its table at the end.
@@ -34,6 +35,11 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(endpoint === undefined)(
   'dynamodb',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record-dynamodb',
+      target: 'DynamoDB Local (amazon/dynamodb-local:latest)',
+      kind: 'emulator',
+    });
     recordStoreSuite(2, create);
   },
   120_000,

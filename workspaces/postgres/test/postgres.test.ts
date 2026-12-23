@@ -16,6 +16,7 @@ import {
   type SqlServerOptions,
 } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
+import { vitestKit } from '@leyyo/test/vitest';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_POSTGRES_HOST is set, with the other SQL_POSTGRES_* keys of the
@@ -51,11 +52,21 @@ const create: RecordStoreSuiteFactory = async (name) => {
 };
 
 describe.skipIf(!isSet)('postgres', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-postgres',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);
 });
 
 describe.skipIf(!isSet)('the schema of the store', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-postgres',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
   test('[record-t11] a collection creates the schema of .schema(...) when it is missing', async () => {
     const name = `fleet_${String(Date.now())}`;
     const database = SqlPostgres.create('fleet-db').configure(server()).attach();
@@ -123,6 +134,11 @@ describe('error mapping', () => {
 });
 
 describe.skipIf(!isSet)('transactions on a server', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-postgres',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
   afterEach(async () => {
     await sqls.get('tx-db').close();
     recordStores.$testReset();

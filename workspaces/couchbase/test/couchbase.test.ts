@@ -3,6 +3,7 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
 import { recordStoreSuite, type RecordStoreSuiteFactory } from '@leyyo/record-testing';
 import { CouchbaseRecordStore } from '@leyyo/record-couchbase';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real server when DOCUMENT_COUCHBASE_URL is set (with DOCUMENT_COUCHBASE_USERNAME,
 // DOCUMENT_COUCHBASE_PASSWORD and DOCUMENT_COUCHBASE_BUCKET, `leyyo_test`); skipped otherwise.
@@ -42,12 +43,22 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(url === undefined)(
   'couchbase',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record-couchbase',
+      target: 'Couchbase Server 8.0.3 (couchbase/server:8.0.3)',
+      kind: 'container',
+    });
     recordStoreSuite(2, create);
   },
   180_000,
 );
 
 describe.skipIf(url === undefined)('the limit of a regular expression (entity-730)', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-couchbase',
+    target: 'Couchbase Server 8.0.3 (couchbase/server:8.0.3)',
+    kind: 'container',
+  });
   test('[record-t36] the worst accepted expressions run over 200 000 characters: REGEXP_CONTAINS (RE2) has no limit to reach', async () => {
     const { collection, dispose } = await create(`regex_${String(Date.now())}`);
     try {

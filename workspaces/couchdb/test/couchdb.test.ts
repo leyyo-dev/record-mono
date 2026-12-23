@@ -12,6 +12,7 @@ import {
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
 import { CouchdbRecordStore } from '@leyyo/record-couchdb';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a server when DOCUMENT_COUCHDB_URL is set, with DOCUMENT_COUCHDB_USERNAME and
 // DOCUMENT_COUCHDB_PASSWORD; skipped otherwise. Each run uses a database of its own,
@@ -56,6 +57,11 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(url === undefined)(
   'couchdb',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record-couchdb',
+      target: 'CouchDB 3.5 (couchdb:3.5)',
+      kind: 'container',
+    });
     recordStoreSuite(2, create);
     // The store has no unique indexes: the suite checks that it refuses them.
     recordStoreUniqueSuite(2, 5, create);

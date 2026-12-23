@@ -11,6 +11,7 @@ import {
 import { MssqlRecordStore } from '@leyyo/record-mssql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
+import { vitestKit } from '@leyyo/test/vitest';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_MSSQL_HOST is set, with the other SQL_MSSQL_* keys of the
@@ -56,11 +57,21 @@ const create: RecordStoreSuiteFactory = async (name) => {
 };
 
 describe.skipIf(!isSet)('mssql', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mssql',
+    target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
+    kind: 'container',
+  });
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);
 });
 
 describe.skipIf(!isSet)('the schema of the store', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mssql',
+    target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
+    kind: 'container',
+  });
   test('[record-t12] a collection creates the schema of .schema(...) when it is missing', async () => {
     const name = `fleet_${String(Date.now())}`;
     const database = SqlMssql.create('fleet-db')

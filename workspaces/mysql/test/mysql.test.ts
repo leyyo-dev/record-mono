@@ -11,6 +11,7 @@ import { StoreRegexLimitError } from '@leyyo/record';
 import { MysqlRecordStore } from '@leyyo/record-mysql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
+import { vitestKit } from '@leyyo/test/vitest';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
 // Runs against a real server when SQL_MYSQL_HOST is set, with the other SQL_MYSQL_* keys of the
@@ -47,6 +48,11 @@ const create: RecordStoreSuiteFactory = async (name) => {
 };
 
 describe.skipIf(!isSet)('mysql', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mysql',
+    target: 'MySQL 8.4 (mysql:8.4)',
+    kind: 'container',
+  });
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);
 });

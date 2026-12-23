@@ -10,6 +10,7 @@ import {
 } from '@leyyo/record-testing';
 import { recordStores, StoreRegexLimitError } from '@leyyo/record';
 import { cosmosRecordPartitions, CosmosRecordStore } from '@leyyo/record-cosmos';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against an account or the emulator when DOCUMENT_COSMOS_ENDPOINT is set, with
 // DOCUMENT_COSMOS_KEY and DOCUMENT_COSMOS_DATABASE (`leyyo_test` by default); skipped otherwise.
@@ -45,6 +46,12 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(endpoint === undefined)(
   'cosmos',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record-cosmos',
+      target:
+        'Azure Cosmos DB emulator (mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview)',
+      kind: 'emulator',
+    });
     recordStoreSuite(2, create);
     // The store has no unique indexes: the suite checks that it refuses them.
     recordStoreUniqueSuite(2, 5, create);

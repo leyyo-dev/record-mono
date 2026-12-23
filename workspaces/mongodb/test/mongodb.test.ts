@@ -7,6 +7,7 @@ import {
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
 import { MongoRecordStore } from '@leyyo/record-mongodb';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real replica set when DOCUMENT_MONGODB_URL is set (with DOCUMENT_MONGODB_DATABASE,
 // `leyyo_test`); skipped otherwise. Each run creates a database of its own and drops it at the end.
@@ -37,6 +38,11 @@ const create: RecordStoreSuiteFactory = async (name) => {
 describe.skipIf(url === undefined)(
   'mongodb',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/record-mongodb',
+      target: 'MongoDB 8 (mongo:8)',
+      kind: 'container',
+    });
     recordStoreSuite(2, create);
     recordStoreUniqueSuite(2, 5, create);
   },

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 0.1.4 (2026-12-18)
 
 record: SQLite store (entity-551), regex limits on SQL Server, Oracle and Cosmos; Oracle matches over 4000 characters (entity-730)

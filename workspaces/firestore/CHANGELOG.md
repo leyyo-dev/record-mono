@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 0.1.0 (2026-12-07)
 
 record-mono: the record stores, RecordCollection and their drivers, moved from entity-mono
