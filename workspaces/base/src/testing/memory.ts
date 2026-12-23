@@ -414,7 +414,8 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
     const orderBy = query.orderBy ?? [];
     const found = [...this.native]
       .filter(([, d]) => storeMatcher.matches(d.value, where))
-      // The key ends an order, as on the servers; without an order the records stay as written.
+      // The key ends every order, with a window or without, as on the servers (so a test sees the
+      // order of ties a database gives); without an order the records stay as written.
       .sort(
         ([ak, a], [bk, b]) =>
           storeMatcher.compare(a.value, b.value, orderBy) ||

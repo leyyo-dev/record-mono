@@ -66,7 +66,8 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   a column or combination of columns that are guaranteed to be unique"; PostgreSQL: different
   `LIMIT`/`OFFSET` values "will give inconsistent results" without a predictable order; MySQL:
   rows with identical `ORDER BY` values come "in any order", differently with a `LIMIT`).
-  - The rule: an ordered query with a window (`limit`, `offset` or both) ends its order with the
+  - The rule: an ordered query with a window (`limit`, `offset` or both; since the same day
+    every ordered query, see "Every ordered find" below) ends its order with the
     key of the record, ascending, in every store; the caller adds no field. The key is a column
     (or the document id), never a path of the value, so an `orderBy` cannot name it and there is
     no second term to leave out. A value field that repeats the key (`id`) in an `orderBy` is
@@ -82,8 +83,30 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
     edition promises no stable order, which is the document driver's to close).
   - Groups (`aggregate`): the SQL stores end the order of an ordered window with the group keys
     the order does not name (`g0 ASC, ...`), which name a group as the key names a record. The
-    document drivers sort groups by the given order alone (Couchbase, MongoDB): open in
-    leyyo/document-mono.
+    document drivers do the same since 2026-12-23 (`@leyyo/document`, document-t319: for every
+    ordered or windowed `aggregate`). The memory store's groups (`storeMatcher.group`) are
+    sorted by the given order alone, stably over the order of the first record of each group:
+    open, it needs a test id.
+  - Every ordered find, not only a window (decided 2026-12-23, record-60; decided by proposal,
+    by the session that works the todo, not by the user yet). The rule above was built for a
+    window in the SQL stores while the memory store ended every ordered find with the key, and
+    the README promised the window only. Weighed: (a) the key on every ordered find everywhere,
+    or (b) the window only, in the memory store too (ties as written, which is what hid a
+    tie-order assumption in flow-mono's tests the same day). Taken: (a). One rule ("an
+    `orderBy` is total") is easier to state than two, the document stores always did it, and a
+    memory store that orders ties as the databases do shows such an assumption in a unit test.
+    `record-t62` holds the statement (ordered without a window: the key once, last).
+    - The price, by plan (2026-12-23, `state = ?` ordered by `n` without a window, index
+      `(state, n)`, 4 000 rows, 380 and 20 matching; before → after): PostgreSQL 16 the same
+      plan in both directions (bitmap index scan, a sort with one more key, 0.41 → 0.52 ms and
+      0.45 → 0.47 ms for 380 rows); MySQL 8.4 ascending the same (`Index lookup`, no sort),
+      descending a `Sort` of the matching records where the index was read backward without
+      one; SQLite 3 ascending the same (`SEARCH ... USING INDEX`), descending now
+      `USE TEMP B-TREE FOR LAST TERM OF ORDER BY` (the ties only). So it costs no index and no
+      ascending read anything; a descending find without a window pays on MySQL and SQLite
+      what a descending page already paid (next entry, "A descending page"), and that index
+      order is a day old. SQL Server and Oracle were not measured for it (heavy containers);
+      by the page measurement they sort a descending order too.
   - Without an `orderBy`: a find promises no order and so no stable pages, with an `offset` or
     without, and no sort is added. Ordering such a query by the key was weighed and left out: it
     turns "any N that match" into a sort of every match (or, on PostgreSQL, into a walk of the

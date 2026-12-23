@@ -125,12 +125,13 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
     };
     const count = (text: string, part: string): number => text.split(part).length - 1;
 
-    test('[record-t62] an ordered find with a window ends its order with the key, once; no order or no window adds none', async () => {
+    test('[record-t62] an ordered find ends its order with the key, once, with a window or without; no order adds none', async () => {
       const { store, sent } = await recorded('paged');
       const items = store.collection('items');
       const orderBy = [{ path: 'rank', direction: 'desc' }] as const;
       const key = target.keyOrder;
-      // Ordered, with a limit, an offset or both: the key is the last term.
+      // Ordered, with a limit, an offset, both or neither: the key is the last term.
+      await items.find({ orderBy });
       await items.find({ orderBy, limit: 5 });
       await items.find({ orderBy, offset: 5 });
       await items.find({ orderBy, limit: 5, offset: 10 });
@@ -143,8 +144,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       // Two paths: the key follows both.
       await items.find({ orderBy: [...orderBy, { path: 'name', direction: 'asc' }], limit: 5 });
       assert.equal(count(sent.splice(0)[0] ?? '', `, ${key}`), 1);
-      // No window, or no order (with a window or without): no key, so no sort is added.
-      await items.find({ orderBy });
+      // No order, with a window or without: no key, so no sort is added.
       await items.find({ limit: 5 });
       await items.find({ limit: 5, offset: 0 });
       await items.find({ offset: 5 });

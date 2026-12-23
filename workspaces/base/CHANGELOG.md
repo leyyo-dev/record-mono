@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 (2026-12-23)
+
+group pages end their order with the group keys; Firestore writes its implicit order out; the record key ends every ordered find (record-60)
+
 ## 0.1.15 (2026-12-23)
 
 SQL record stores: one writer for a path's keys, so a declared index serves the condition and the order; a changed index definition is reported (record-60)

@@ -245,7 +245,7 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       );
     });
 
-    test(`[record-t61] pages of records with equal order values hold every record once, ties by key`, async () => {
+    test(`[record-t61] pages of records with equal order values hold every record once, ties by key, also without a window`, async () => {
       // Written in no order of the keys, so the place of a tie is not the place of its write.
       const ids = Array.from({ length: 30 }, (_v, i) => `tie:${String(i).padStart(2, '0')}`);
       const shuffled = ids.map((_id, i) => ids[(i * 7 + 3) % ids.length] ?? '');
@@ -279,6 +279,18 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
         const desc = await paged('desc', limit);
         testMatch.same([...desc].sort(), ids);
         testMatch.same(desc, [...odd, ...even]);
+      }
+      // Without a window too: the key ends every order, so ties never come as they were written.
+      for (const direction of ['asc', 'desc'] as const) {
+        const all = await col.find({
+          where,
+          orderBy: [{ path: 'rank', direction }],
+          isConsistent: true,
+        });
+        testMatch.same(
+          all.map((r) => r.key),
+          direction === 'asc' ? [...even, ...odd] : [...odd, ...even],
+        );
       }
     });
 

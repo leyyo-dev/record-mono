@@ -639,10 +639,11 @@ export class SqlStoreCollection extends StoreCollection<string> {
   }
 
   /**
-   * The rows of a query. A window (`limit`, `offset`) of an ordered query is cut from a total
-   * order: the key is its last order term, so its pages never skip or repeat a row that did not
-   * change (`OFFSET … FETCH` and `LIMIT … OFFSET` are stable only under a unique `ORDER BY`). A
-   * query without an `orderBy` gets no order, with a window or without: no sort is added to it.
+   * The rows of a query. An ordered query is read in a total order, with a window (`limit`,
+   * `offset`) or without: the key is its last order term, so rows with equal order values come
+   * in one order on every store, and its pages never skip or repeat a row that did not change
+   * (`OFFSET … FETCH` and `LIMIT … OFFSET` are stable only under a unique `ORDER BY`). A query
+   * without an `orderBy` gets no order, with a window or without: no sort is added to it.
    */
   protected async readQuery(query: StoreQuery): Promise<StoreRecord[]> {
     const d = this._dialect;
@@ -651,8 +652,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
     const value = query.select === undefined ? undefined : sql.select(query.select);
     const where = sql.where(query.where ?? []);
     const paths = (query.orderBy ?? []).map((o) => sql.order(o.path, o.direction));
-    const isPaged = query.limit !== undefined || query.offset !== undefined;
-    const order = paths.length > 0 && isPaged ? [...paths, this._keyOrder()] : paths;
+    const order = paths.length > 0 ? [...paths, this._keyOrder()] : paths;
     const statement = [
       `SELECT ${this._columns(value)} FROM ${this.table} d${sql.from()} WHERE ${where}`,
       order.length > 0 ? `ORDER BY ${order.join(', ')}` : '',

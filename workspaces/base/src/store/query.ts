@@ -66,11 +66,11 @@ export interface StoreOrder {
 /**
  * What `find` reads: conditions joined with AND (`StoreOr` for OR), the order and the window.
  *
- * A window of an ordered query is cut from a total order: with an `orderBy` and a `limit` or an
- * `offset`, the key of the record is the last order term in every store (ascending, in the
+ * An ordered query is read in a total order: with an `orderBy`, with a `limit` or an `offset` or
+ * without, the key of the record is the last order term in every store (ascending, in the
  * store's own order of keys; Firestore's own sort ends with it in the direction of the last
- * `orderBy` term). So the pages of one ordered query never skip or repeat a record
- * that did not change between them. The key is no path of the value: an `orderBy` cannot name it
+ * `orderBy` term). So records with equal order values come in one order, and the pages of one
+ * ordered query never skip or repeat a record that did not change between them. The key is no path of the value: an `orderBy` cannot name it
  * and needs no field that stands for it. Without an `orderBy` a query promises no order, so its
  * pages by `offset` may skip and repeat records; no sort is added to it.
  */

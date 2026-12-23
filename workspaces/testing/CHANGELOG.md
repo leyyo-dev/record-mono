@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 (2026-12-23)
+
+group pages end their order with the group keys; Firestore writes its implicit order out; the record key ends every ordered find (record-60)
+
 ## 0.1.6 (2026-12-23)
 
 an ordered find with a window ends its order with the record key, so pages never skip or repeat a record (record-60)

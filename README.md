@@ -48,7 +48,9 @@ Workspaces (each versions on its own), in build order:
 `offset`. The pages of an ordered find never skip or repeat a record that did not change between
 them: every store ends the order with the key of the record, so the order is total also when
 many records have the same values at the `orderBy` fields (uploads expiring in the same
-millisecond, runs of one state). The caller adds no field for it.
+millisecond, runs of one state). The caller adds no field for it. The key ends every ordered
+find, with a window or without, on the databases and in the memory store of `/testing` alike:
+records with equal order values come by their key, never in the order they were written.
 
 ```ts
 const page = await uploads.find({
@@ -98,9 +100,14 @@ place in each driver, so the planner of the database matches them.
   fields, only guards: the statements do not read it. On Oracle a unique index of one field
   answers the conditions of the field, not an order by it. SQL Server has no index for the
   elements of a list.
-- A descending order of a page (`n DESC`, then the key ascending) reads the index backward on
-  PostgreSQL and sorts only the ties (incremental sort); the other databases sort the matching
-  records, because the key term runs the other way.
+- A unique index compares the same keys, so what counts as one value follows them: on MySQL and
+  Oracle a number is compared as a double (`1` and `1.0` are one value, and integers beyond 2^53
+  that share a double are one value), on SQLite by its value; on MySQL a unique text is its first
+  250 characters. Keep a big integer that must be unique as a string.
+- A descending order (`n DESC`, then the key ascending), of a page or of a find without a
+  window, reads the index backward on PostgreSQL and sorts only the ties (incremental sort);
+  SQLite sorts the ties too, the other databases sort the matching records, because the key term
+  runs the other way.
 - An index made by an older version stays as it is: no start and no schema command drops an
   index. A SQL store that finds one under the name with another definition says so once at the
   start, as the developer warning `leyyo.record.changed.index` (the collection, the indexes, the
