@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 (2026-12-23)
+
+ranges raised
+
 ## 0.1.8 (2026-12-23)
 
 MySQL: an ordered find of big records is resent in two steps on a sort overflow; document stores seek by after natively (record-60)

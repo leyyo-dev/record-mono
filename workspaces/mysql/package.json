@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-mysql",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Record stores of @leyyo/record on MySQL, over @leyyo/sql-mysql: a (key, value JSON, cas) table per collection",
   "keywords": [
     "leyyo",
@@ -58,7 +58,7 @@
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
     "@leyyo/record": "^0.1.0",
-    "@leyyo/record-sql": "^0.1.6",
+    "@leyyo/record-sql": "^0.1.10",
     "@leyyo/sql": "^2.0.0",
     "@leyyo/sql-mysql": "^2.0.0"
   },
