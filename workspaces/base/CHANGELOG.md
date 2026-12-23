@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 (2026-12-23)
+
+an ordered find with a window ends its order with the record key, so pages never skip or repeat a record (record-60)
+
 ## 0.1.13 (2026-12-23)
 
 the host uses the core's attach watch; a leftover source attached at the end of the start is awaited and fails the start (record-39)

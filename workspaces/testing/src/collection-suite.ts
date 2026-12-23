@@ -382,6 +382,34 @@ export function recordCollectionSuite(create: RecordCollectionSuiteFactory): voi
       );
     });
 
+    test('[record-t66] pages of an ordered find hold every record once when the order values are equal', async () => {
+      const records = await define('ties', {
+        indexes: [{ name: 'state', fields: ['state', 'n'] }],
+      });
+      const keys = Array.from({ length: 24 }, (_v, i) => `k${String(i).padStart(2, '0')}`);
+      for (const [i] of keys.entries()) {
+        // Written in no order of the keys; all of one state, and of two values of n.
+        const key = keys[(i * 5 + 2) % keys.length] ?? '';
+        await records.insertIfAbsent(key, { state: 'x', n: Number(key.slice(1)) % 2 });
+      }
+      const where = [{ path: 'state', op: 'eq' as const, values: ['x'] }];
+      const found: string[] = [];
+      for (let offset = 0; offset < keys.length + 5; offset += 5) {
+        const page = await records.find({
+          where,
+          orderBy: [{ path: 'n', direction: 'asc' }],
+          limit: 5,
+          offset,
+        });
+        found.push(...page.map((r) => r.key));
+      }
+      assert.deepEqual([...found].sort(), keys);
+      assert.deepEqual(found, [
+        ...keys.filter((_k, i) => i % 2 === 0),
+        ...keys.filter((_k, i) => i % 2 === 1),
+      ]);
+    });
+
     test('[entity-t742] claims and expires at a time the caller gives, and removes a record without its revision', async () => {
       const records = await define('given', {
         claims,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (2026-12-23)
+
+an ordered find with a window ends its order with the record key, so pages never skip or repeat a record (record-60)
+
 ## 0.1.3 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

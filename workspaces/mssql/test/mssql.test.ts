@@ -102,6 +102,7 @@ sqlSetupSuite({
   role: 'mssql',
   create: (name) => MssqlRecordStore.create(name),
   tables: ['[items]', '[docs].[x]'],
+  keyOrder: 'd.[key] ASC',
   hasUniqueIndexes: false,
   resetDatabases: () => {
     sqls.$testReset();

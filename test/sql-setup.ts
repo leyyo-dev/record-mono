@@ -21,6 +21,8 @@ export interface SqlSetupTarget {
   readonly create: (name: string) => SqlStoreSetupLike;
   /** The quoted table `items`, and `x` in the schema `docs`: `"items"` and `"docs"."x"`. */
   readonly tables: readonly [string, string];
+  /** The key as the last order term of a paged query: `d."key" ASC`. */
+  readonly keyOrder: string;
   /** Whether the dialect has unique indexes. */
   readonly hasUniqueIndexes: boolean;
   /** Forgets the databases of `@leyyo/sql` after each test: `sqls.$testReset()`. */
@@ -95,6 +97,81 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       await store.connect();
       assert.equal(store.isConnected, true);
       testMatch.same(calls, ['connect']);
+    });
+
+    /** A connected store on a database that records its statements and answers no rows. */
+    const recorded = async (name: string): Promise<{ store: SqlRecordStore; sent: string[] }> => {
+      const sent: string[] = [];
+      const database = {
+        isConnected: true,
+        connectionScope: 'process',
+        connect: (): Promise<void> => Promise.resolve(),
+        // What SQLite registers its functions on.
+        native: { function: (): void => undefined },
+        execute(sql: string): Promise<{ rows: never[]; affected: number }> {
+          sent.push(sql);
+          return Promise.resolve({ rows: [], affected: 0 });
+        },
+      };
+      const store = create(name).attach();
+      Object.defineProperty(store, 'connection', { get: () => database });
+      await store.connect();
+      return { store, sent };
+    };
+    const count = (text: string, part: string): number => text.split(part).length - 1;
+
+    test('[record-t62] an ordered find with a window ends its order with the key, once; no order or no window adds none', async () => {
+      const { store, sent } = await recorded('paged');
+      const items = store.collection('items');
+      const orderBy = [{ path: 'rank', direction: 'desc' }] as const;
+      const key = target.keyOrder;
+      // Ordered, with a limit, an offset or both: the key is the last term.
+      await items.find({ orderBy, limit: 5 });
+      await items.find({ orderBy, offset: 5 });
+      await items.find({ orderBy, limit: 5, offset: 10 });
+      for (const statement of sent.splice(0)) {
+        assert.match(statement, / ORDER BY .+ DESC.*, /);
+        assert.equal(count(statement, key), 1, statement);
+        const order = statement.slice(statement.indexOf(' ORDER BY '));
+        assert.ok(order.replace(/ (LIMIT|OFFSET|FETCH) .*$/, '').endsWith(`, ${key}`), statement);
+      }
+      // Two paths: the key follows both.
+      await items.find({ orderBy: [...orderBy, { path: 'name', direction: 'asc' }], limit: 5 });
+      assert.equal(count(sent.splice(0)[0] ?? '', `, ${key}`), 1);
+      // No window, or no order (with a window or without): no key, so no sort is added.
+      await items.find({ orderBy });
+      await items.find({ limit: 5 });
+      await items.find({ limit: 5, offset: 0 });
+      await items.find({ offset: 5 });
+      await items.find({});
+      for (const statement of sent.splice(0)) {
+        assert.equal(count(statement, key), 0, statement);
+      }
+    });
+
+    test('[record-t63] groups with an ordered window end their order with the group keys the order does not name', async () => {
+      const { store, sent } = await recorded('grouped');
+      const items = store.collection('items');
+      const query = {
+        groupBy: ['brand', 'color'],
+        values: [{ as: 'total', fn: 'sum', path: 'n' }],
+      } as const;
+      const order = (): string => {
+        // The page comes first, the count of the groups second.
+        const [page] = sent.splice(0);
+        const at = page?.lastIndexOf(' ORDER BY ') ?? -1;
+        return at === -1 ? '' : (page ?? '').slice(at).replace(/ (LIMIT|OFFSET|FETCH) .*$/, '');
+      };
+      await items.aggregate({ ...query, orderBy: [{ by: 'total', direction: 'desc' }], limit: 3 });
+      assert.match(order(), /^ ORDER BY a0 DESC[^,]*, g0 ASC[^,]*, g1 ASC[^,]*$/);
+      // A group key the order names gets no second term.
+      await items.aggregate({ ...query, orderBy: [{ by: 'color', direction: 'desc' }], offset: 3 });
+      assert.match(order(), /^ ORDER BY g1 DESC[^,]*, g0 ASC[^,]*$/);
+      // No window: the order as it was given; no order: none added.
+      await items.aggregate({ ...query, orderBy: [{ by: 'total', direction: 'desc' }] });
+      assert.match(order(), /^ ORDER BY a0 DESC[^,]*$/);
+      await items.aggregate({ ...query, limit: 3, offset: 3 });
+      assert.doesNotMatch(order(), /g0|g1/);
     });
 
     test('[entity-t82] a schema is an identifier', () => {

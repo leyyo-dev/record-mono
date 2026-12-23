@@ -94,6 +94,7 @@ sqlSetupSuite({
   role: 'oracle',
   create: (name) => OracleRecordStore.create(name),
   tables: ['"items"', '"docs"."x"'],
+  keyOrder: 'd."key" ASC',
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-23)
+
+an ordered find with a window ends its order with the record key, so pages never skip or repeat a record (record-60)
+
 ## 0.1.5 (2026-12-18)
 
 record: SQLite store (entity-551), regex limits on SQL Server, Oracle and Cosmos; Oracle matches over 4000 characters (entity-730)

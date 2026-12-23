@@ -142,6 +142,12 @@ export interface RecordTransactionView<T extends StoreValue = StoreValue> {
 /**
  * A query of a record collection: conditions and order on indexed fields, a limit, and for paged
  * lists an offset; `select` reads only some fields of each record.
+ *
+ * Paging: every store ends the order of a query with the key of the record, so the order is total
+ * and the pages of one query never skip or repeat a record that did not change between them, also
+ * when many records have the same values at the `orderBy` fields. The caller adds no field for
+ * it. Without an `orderBy` a query promises no order: it reads any matching records, and pages of
+ * it by `offset` may skip and repeat records, so a paged list gives an `orderBy`.
  */
 export interface RecordQuery {
   readonly where?: readonly StoreCondition[];
@@ -696,6 +702,12 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   /**
    * The records that match, on indexed fields only, without the expired ones; a page of them with
    * `offset`, only some fields with `select`.
+   *
+   * The pages of an ordered find never skip or repeat a record that did not change: the key of the
+   * record is the last term of every order, in every store, so records with equal `orderBy` values
+   * keep one place. A record that is written, inserted or removed between two pages may still move
+   * the ones after it by a place, as in every list read by `offset`. A find without an `orderBy`
+   * promises no order, and so no stable pages: no sort is added to it.
    * @throws {DeveloperError} `leyyo.record.not-indexed`, `leyyo.record.invalid-limit`.
    */
   async find(query: RecordQuery): Promise<SystemRecord<T>[]> {

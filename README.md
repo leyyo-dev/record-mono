@@ -42,6 +42,31 @@ Workspaces (each versions on its own), in build order:
 | `workspaces/oracle`    | `@leyyo/record-oracle`    | the record store on Oracle Database 21c and later                   |
 | `workspaces/sqlite`    | `@leyyo/record-sqlite`    | the record store on SQLite, for tutorials, tests and small services |
 
+## Paged reads
+
+`RecordCollection.find` (and `StoreCollection.find` below it) reads a page with `limit` and
+`offset`. The pages of an ordered find never skip or repeat a record that did not change between
+them: every store ends the order with the key of the record, so the order is total also when
+many records have the same values at the `orderBy` fields (uploads expiring in the same
+millisecond, runs of one state). The caller adds no field for it.
+
+```ts
+const page = await uploads.find({
+  where: [{ path: 'state', op: 'eq', values: ['uploading'] }],
+  orderBy: [{ path: 'expiresAtMs', direction: 'asc' }], // read as: expiresAtMs, then the key
+  limit: 100,
+  offset: 200,
+});
+```
+
+- A record written, inserted or removed between two pages may move the ones after it by a place,
+  as in every list read by `offset`; a loop that removes what it reads asks for the first page
+  again instead of raising `offset`.
+- Without an `orderBy` a find promises no order and no stable pages; no sort is added to it, so
+  "any 100 that match" stays as cheap as it is. A paged list gives an `orderBy`.
+- An index declared for the order (`(state, expiresAtMs)`) stays as it is declared: the layer adds
+  no key to it (CONTRIBUTING.md, "Paged reads").
+
 ## Commands
 
 - `npm run check`: types, lint, format, unused code (knip) and tests; it must pass before a commit.

@@ -57,6 +57,55 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   After the shutdown `ensureOpen` fails with `StoreUnavailableError` (`op: 'down'`) for a store
   that is not connected, where the operation's own name was given before.
 
+- Paged reads (decided 2026-12-23, record-60; decided by proposal, by the session that works the
+  todo, not by the user yet). Found on SQL Server 2025 by file-259: a `find` with `orderBy` and
+  `offset` whose order values are equal repeated one record and left another out. Run on the old
+  code, the suite test `record-t61` (30 records of two order values, pages of 4 and 7) lost and
+  repeated records on SQL Server 2025, PostgreSQL 16 and MySQL 8.4 alike: every one of them says
+  that pages are stable only under a unique `ORDER BY` (SQL Server: "the ORDER BY clause contains
+  a column or combination of columns that are guaranteed to be unique"; PostgreSQL: different
+  `LIMIT`/`OFFSET` values "will give inconsistent results" without a predictable order; MySQL:
+  rows with identical `ORDER BY` values come "in any order", differently with a `LIMIT`).
+  - The rule: an ordered query with a window (`limit`, `offset` or both) ends its order with the
+    key of the record, ascending, in every store; the caller adds no field. The key is a column
+    (or the document id), never a path of the value, so an `orderBy` cannot name it and there is
+    no second term to leave out. A value field that repeats the key (`id`) in an `orderBy` is
+    redundant from now on, not wrong.
+  - Where it is done: the SQL stores in `SqlStoreCollection.readQuery` (one place for PostgreSQL,
+    MySQL, SQL Server, Oracle and SQLite; `writeClaim` had it already), the memory store in its
+    sort. The document stores had it in `@leyyo/document` already, and nothing changed here:
+    MongoDB sorts by the paths and `_id`, Couchbase by the paths and `META().id`, Cosmos DB by
+    the path and the id (its composite index), CouchDB and DynamoDB never sort in the database
+    (the base sorts a scan by the paths, then the key), and Firestore's own sort ends with
+    `__name__` by Firestore's rule (Standard edition: "If an order on `__name__` is not
+    specified, it is appended by default", in the direction of the last order; the Enterprise
+    edition promises no stable order, which is the document driver's to close).
+  - Groups (`aggregate`): the SQL stores end the order of an ordered window with the group keys
+    the order does not name (`g0 ASC, ...`), which name a group as the key names a record. The
+    document drivers sort groups by the given order alone (Couchbase, MongoDB): open in
+    leyyo/document-mono.
+  - Without an `orderBy`: a find promises no order and so no stable pages, with an `offset` or
+    without, and no sort is added. Ordering such a query by the key was weighed and left out: it
+    turns "any N that match" into a sort of every match (or, on PostgreSQL, into a walk of the
+    primary key that filters, which is slow when few rows match), and on MySQL a sort carries
+    the whole JSON value of each row, which is what ran file-mono's chunk links out of sort
+    memory (2026-12-02) and why they are read without an order. A paged list gives an `orderBy`;
+    a loop that removes what it reads asks for the first page again.
+  - Declared indexes stay as they are declared: the layer appends no key to them, and changes no
+    index that exists. Measured on the generated statement (`state = 'x'` ordered by `n`,
+    `LIMIT 20 OFFSET 40`, index `(state, n)`, 2026-12-23), with and without the key term:
+    PostgreSQL 16.15 (200 000 rows, 20 000 matching) takes the index for the condition (bitmap
+    scan) and sorts with a top-N heapsort in both, 16 ms each, because the order is
+    `ASC NULLS FIRST` over the JSON value and the index is not; MySQL 8.4.13 (100 000 rows) scans
+    the table and sorts in both (42 and 44 ms); SQL Server 2025 (10 000 rows) scans the clustered
+    index and sorts (TopN Sort) in both, 482 logical reads each. So no declared index served the
+    order before, on any of the three, and the key costs one more column in a sort that ran
+    anyway. Where an index would serve it: InnoDB and SQL Server (a clustered primary key) carry
+    the key in every secondary index, SQLite's tables are `WITHOUT ROWID` and do too; PostgreSQL
+    and Oracle do not, and PostgreSQL 13 and later sort only the ties (incremental sort). Oracle
+    and SQLite were not measured. An index that serves the order of a paged list is a matter of
+    the order expressions matching the index expressions first (open, for leyyo/record-mono).
+
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`. Every test name starts with its

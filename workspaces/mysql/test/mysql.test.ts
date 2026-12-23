@@ -61,6 +61,7 @@ sqlSetupSuite({
   role: 'mysql',
   create: (name) => MysqlRecordStore.create(name),
   tables: ['`items`', '`docs`.`x`'],
+  keyOrder: 'd.`key` ASC',
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

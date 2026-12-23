@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-sqlite",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Record stores of @leyyo/record on SQLite, over @leyyo/sql-sqlite (node:sqlite): a (key, value JSON text, cas) table per collection, for tutorials, tests and small services",
   "keywords": [
     "leyyo",

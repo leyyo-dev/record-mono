@@ -245,6 +245,43 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       );
     });
 
+    test(`[record-t61] pages of records with equal order values hold every record once, ties by key`, async () => {
+      // Written in no order of the keys, so the place of a tie is not the place of its write.
+      const ids = Array.from({ length: 30 }, (_v, i) => `tie:${String(i).padStart(2, '0')}`);
+      const shuffled = ids.map((_id, i) => ids[(i * 7 + 3) % ids.length] ?? '');
+      for (const id of shuffled) {
+        // Two ranks of fifteen records each: every page is cut inside a run of equal values.
+        await col.upsert(id, { t: 'tie', rank: Number(id.slice(4)) % 2, pad: 'x'.repeat(200) });
+      }
+      const where = [{ path: 't', op: 'eq', values: ['tie'] }] as const;
+      const paged = async (direction: 'asc' | 'desc', limit: number): Promise<string[]> => {
+        const found: string[] = [];
+        for (let offset = 0; offset < ids.length + limit; offset += limit) {
+          const page = await col.find({
+            where,
+            orderBy: [{ path: 'rank', direction }],
+            limit,
+            offset,
+            isConsistent: true,
+          });
+          found.push(...page.map((r) => r.key));
+        }
+        return found;
+      };
+      const even = ids.filter((_id, i) => i % 2 === 0);
+      const odd = ids.filter((_id, i) => i % 2 === 1);
+      for (const limit of [4, 7]) {
+        const asc = await paged('asc', limit);
+        // Every record once: none skipped, none repeated.
+        testMatch.same([...asc].sort(), ids);
+        // The key is the last order term, ascending.
+        testMatch.same(asc, [...even, ...odd]);
+        const desc = await paged('desc', limit);
+        testMatch.same([...desc].sort(), ids);
+        testMatch.same(desc, [...odd, ...even]);
+      }
+    });
+
     test(`[entity-t99] creates an index once`, async () => {
       const index = {
         name: `ix_${col.name}_t_n`,

@@ -411,9 +411,15 @@ export class MemoryStoreCollection extends StoreCollection<Map<string, Stored>> 
 
   protected readQuery(query: StoreQuery): Promise<StoreRecord[]> {
     const where = query.where ?? [];
+    const orderBy = query.orderBy ?? [];
     const found = [...this.native]
       .filter(([, d]) => storeMatcher.matches(d.value, where))
-      .sort(([, a], [, b]) => storeMatcher.compare(a.value, b.value, query.orderBy ?? []));
+      // The key ends an order, as on the servers; without an order the records stay as written.
+      .sort(
+        ([ak, a], [bk, b]) =>
+          storeMatcher.compare(a.value, b.value, orderBy) ||
+          (orderBy.length === 0 || ak === bk ? 0 : ak < bk ? -1 : 1),
+      );
     return Promise.resolve(
       storeMatcher
         .window(found, query.offset, query.limit)

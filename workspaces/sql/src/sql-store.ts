@@ -638,13 +638,21 @@ export class SqlStoreCollection extends StoreCollection<string> {
     }
   }
 
+  /**
+   * The rows of a query. A window (`limit`, `offset`) of an ordered query is cut from a total
+   * order: the key is its last order term, so its pages never skip or repeat a row that did not
+   * change (`OFFSET … FETCH` and `LIMIT … OFFSET` are stable only under a unique `ORDER BY`). A
+   * query without an `orderBy` gets no order, with a window or without: no sort is added to it.
+   */
   protected async readQuery(query: StoreQuery): Promise<StoreRecord[]> {
     const d = this._dialect;
     const sql = d.builder('d.' + d.quote('value'));
     // In the order of the text, for `?` placeholders; the joins of the paths come last.
     const value = query.select === undefined ? undefined : sql.select(query.select);
     const where = sql.where(query.where ?? []);
-    const order = (query.orderBy ?? []).map((o) => d.order(sql.orderKey(o.path), o.direction));
+    const paths = (query.orderBy ?? []).map((o) => d.order(sql.orderKey(o.path), o.direction));
+    const isPaged = query.limit !== undefined || query.offset !== undefined;
+    const order = paths.length > 0 && isPaged ? [...paths, this._keyOrder()] : paths;
     const statement = [
       `SELECT ${this._columns(value)} FROM ${this.table} d${sql.from()} WHERE ${where}`,
       order.length > 0 ? `ORDER BY ${order.join(', ')}` : '',
@@ -701,12 +709,24 @@ export class SqlStoreCollection extends StoreCollection<string> {
         ].join(', '),
       sql,
     );
+    const ordered = new Set<string>();
     const order = (query.orderBy ?? []).map((o) => {
       const at = query.groupBy.indexOf(o.by);
       const alias =
         at === -1 ? `a${String(query.values.findIndex((v) => v.as === o.by))}` : `g${String(at)}`;
+      ordered.add(alias);
       return d.order(alias, o.direction);
     });
+    // The group keys name a group, so they end the order of a window: pages of groups never skip
+    // or repeat one (as the key does for records, `readQuery`).
+    if (order.length > 0 && (query.limit !== undefined || query.offset !== undefined)) {
+      query.groupBy.forEach((_p, i) => {
+        const alias = `g${String(i)}`;
+        if (!ordered.has(alias)) {
+          order.push(d.order(alias, 'asc'));
+        }
+      });
+    }
     const page = [
       `SELECT * FROM (${statement}) t`,
       order.length > 0 ? `ORDER BY ${order.join(', ')}` : '',
@@ -770,7 +790,7 @@ export class SqlStoreCollection extends StoreCollection<string> {
       const sql = d.builder('d.' + d.quote('value'));
       const where = sql.where(this.claimWhere(claim));
       // The key breaks ties of the due time, so records due at once go in one order everywhere.
-      const order = `${d.order(sql.orderKey(claim.paths.due), 'asc')}, d.${d.quote('key')} ASC`;
+      const order = `${d.order(sql.orderKey(claim.paths.due), 'asc')}, ${this._keyOrder()}`;
       const statement = claimable({
         columns: this._columns(),
         table: this.table,
@@ -825,6 +845,11 @@ export class SqlStoreCollection extends StoreCollection<string> {
   private _columns(value = `d.${this._dialect.quote('value')}`): string {
     const d = this._dialect;
     return `d.${d.quote('key')} AS ${d.quote('key')}, ${value} AS ${d.quote('value')}, d.${d.quote('cas')} AS ${d.quote('cas')}`;
+  }
+
+  /** The key as an order term: unique, so an order that ends with it is total. */
+  private _keyOrder(): string {
+    return `d.${this._dialect.quote('key')} ASC`;
   }
 
   private _keyColumns(): string {

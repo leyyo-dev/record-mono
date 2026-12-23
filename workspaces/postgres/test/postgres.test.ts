@@ -91,6 +91,7 @@ sqlSetupSuite({
   role: 'postgres',
   create: (name) => PostgresRecordStore.create(name),
   tables: ['"items"', '"docs"."x"'],
+  keyOrder: 'd."key" ASC',
   hasUniqueIndexes: true,
   resetDatabases: () => {
     sqls.$testReset();

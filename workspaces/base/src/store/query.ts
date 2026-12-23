@@ -63,7 +63,17 @@ export interface StoreOrder {
   readonly direction: 'asc' | 'desc';
 }
 
-/** What `find` reads: conditions joined with AND (`StoreOr` for OR), the order and the window. */
+/**
+ * What `find` reads: conditions joined with AND (`StoreOr` for OR), the order and the window.
+ *
+ * A window of an ordered query is cut from a total order: with an `orderBy` and a `limit` or an
+ * `offset`, the key of the record is the last order term in every store (ascending, in the
+ * store's own order of keys; Firestore's own sort ends with it in the direction of the last
+ * `orderBy` term). So the pages of one ordered query never skip or repeat a record
+ * that did not change between them. The key is no path of the value: an `orderBy` cannot name it
+ * and needs no field that stands for it. Without an `orderBy` a query promises no order, so its
+ * pages by `offset` may skip and repeat records; no sort is added to it.
+ */
 export interface StoreQuery {
   readonly where?: readonly StoreWhere[];
   readonly orderBy?: readonly StoreOrder[];
@@ -105,7 +115,10 @@ export interface StoreGroupOrder {
 /**
  * What `aggregate` reads: the records that match `where`, grouped by the fields at `groupBy`
  * (one group of all of them when it is empty), with a value of each group per `values`; the groups
- * that match `having`, in the order and the window.
+ * that match `having`, in the order and the window. The SQL stores end the order of an ordered
+ * window with the group keys that `orderBy` does not name, so pages of groups never skip or
+ * repeat one; the memory store keeps groups of equal order values as it met them, and a document
+ * store sorts groups as its driver does.
  */
 export interface StoreGroupQuery {
   readonly where?: readonly StoreWhere[];
