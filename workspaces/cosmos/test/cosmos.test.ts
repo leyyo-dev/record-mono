@@ -18,6 +18,7 @@ import { vitestKit } from '@leyyo/test/vitest';
 // ly-cosmos, DOCUMENT_COSMOS_ENDPOINT=http://localhost:38081 and its well-known key.
 const env = testTool.envOf('DOCUMENT_COSMOS');
 const endpoint = env['endpoint'];
+const IS_LOCAL = /localhost|127\.0\.0\.1/.test(endpoint ?? '');
 
 const create: RecordStoreSuiteFactory = async (name) => {
   const prefix = name.replaceAll('_', '-');
@@ -48,9 +49,10 @@ describe.skipIf(endpoint === undefined)(
   () => {
     vitestKit.useRealRun({
       package: '@leyyo/record-cosmos',
-      target:
-        'Azure Cosmos DB emulator (mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview)',
-      kind: 'emulator',
+      target: IS_LOCAL
+        ? 'Azure Cosmos DB emulator (mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview)'
+        : 'Azure Cosmos DB',
+      kind: IS_LOCAL ? 'emulator' : 'account',
     });
     recordStoreSuite(2, create);
     // The store has no unique indexes: the suite checks that it refuses them.

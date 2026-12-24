@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-cosmos",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Record stores of @leyyo/record on Azure Cosmos DB (NoSQL API), over @leyyo/document-cosmos: every collection in one container, one logical partition",
   "keywords": [
     "leyyo",

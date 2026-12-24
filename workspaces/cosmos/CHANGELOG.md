@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-24)
+
+tests: a recorded run on an account is written as an account, not as the emulator (site-33)
+
 ## 0.1.5 (2026-12-24)
 
 a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)
