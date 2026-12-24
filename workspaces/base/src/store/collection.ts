@@ -65,6 +65,12 @@ export interface StoreIndex {
    * Never unique, never partial.
    */
   readonly isList?: boolean;
+  /**
+   * The index serves pages in a descending order (from the newest on). Couchbase reads an index in
+   * its own direction only and makes every key of it `DESC`; the other stores read an index
+   * backward, so they make the same index as without it. Never with `isList`.
+   */
+  readonly isDescending?: boolean;
 }
 
 /** What exists of a collection in its store (`StoreCollection.inspect`). */
@@ -391,16 +397,19 @@ export abstract class StoreCollection<N = unknown> {
     storeCheck.query({ where: index.where ?? [] });
     if (
       index.isList === true &&
-      (index.fields.length !== 1 || index.unique === true || (index.where ?? []).length > 0)
+      (index.fields.length !== 1 ||
+        index.unique === true ||
+        index.isDescending === true ||
+        (index.where ?? []).length > 0)
     ) {
       throw new DeveloperError(
         'leyyo.record.store.invalid-list-index',
-        `The list index ${index.name} of ${this.name} has one field, is not unique and has no conditions`,
+        `The list index ${index.name} of ${this.name} has one field, is not unique and has neither conditions nor a direction`,
         {
           collection: this.name,
           name: index.name,
           fields: index.fields,
-          hint: 'An index over the elements of a list takes one list field; stores index no other fields, no uniqueness and no conditions with it.',
+          hint: 'An index over the elements of a list takes one list field; stores index no other fields, no uniqueness, no conditions and no direction with it.',
           fix: "Give the list field alone: ensureIndex({ name: 'ix_items_tags', fields: ['tags'], isList: true }).",
         },
       );

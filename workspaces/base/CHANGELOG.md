@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24 (2026-12-24)
+
+indexes: StoreIndex.isDescending, passed on to the document stores
+
 ## 0.1.23 (2026-12-24)
 
 the indexes of a record collection are made at once where the store takes that (StoreCollection.ensureIndexes)
