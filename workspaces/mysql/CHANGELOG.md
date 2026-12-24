@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13 (2026-12-24)
+
+a store can say that its indexes may be made at once (hasConcurrentIndexes, DynamoDB); the SQL drivers ask for the record-sql they use (common-2070)
+
 ## 0.1.12 (2026-12-24)
 
 a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)

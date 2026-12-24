@@ -51,5 +51,9 @@ DynamoRecordStore.create().store('main').attach(); // the record store `main`
 
 - `.store(...)` takes the document store by its name, a DI token or itself; `main` when left out.
 - Collections (and their indexes) are created by a command, never on connect (entity-t753).
+- `capabilities.hasConcurrentIndexes` is `true` (record-t98): a new index settles for 65 s by default
+  before it is filled, and indexes asked at once settle side by side, so
+  `await Promise.all(indexes.map((i) => collection.ensureIndex(i)))` takes about as long as one
+  (record-t99); `entitySchema` of `@leyyo/entity` does it.
 - Its tests run the shared tests of `@leyyo/record-testing` on a real server; see the workspace's
   `test/dynamodb.test.ts` for the variables.

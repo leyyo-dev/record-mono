@@ -426,6 +426,14 @@ using PRIMARY`. The conditions, the keyset condition and the parameters are thos
     the links in the process, for this defect; it may read every upload in ordered pages now.
     `ANALYZE TABLE` would spare MySQL the failed try on a new table; the store runs none.
 
+- Concurrent `ensureIndex` calls, `StoreCapabilities.hasConcurrentIndexes` (common-2070, decided by
+  proposal (2026-12-24)). On DynamoDB each new index settles 65 s before its fill; the driver lets
+  the waits of indexes asked at once overlap, so whoever makes a schema has to know that it may
+  ask at once. Optional, and missing means `false`: a store outside this repository
+  (`@leyyo/entity-clickhouse`) stays right without saying anything, and the caller goes one by one.
+  Only `DynamoRecordStore` sets it: no other store has a wait to overlap, and none was measured.
+  Tests: `record-t98`, `record-t99`. `RecordCollection` still makes its indexes one by one.
+
 - The store's abort, `StoreAbortedError` (decided 2026-12-24, common-2070; decided by proposal, by
   the session that works the todo, not by the user yet). The database stopped the call for
   another write or transaction, nothing of the call was written, the same call may be tried

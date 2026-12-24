@@ -1,4 +1,4 @@
-import type { StoreRecordCapabilities } from '@leyyo/record';
+import type { StoreCapabilities, StoreRecordCapabilities } from '@leyyo/record';
 import { DocumentDynamodb } from '@leyyo/document-dynamodb';
 import {
   DocumentRecordStore,
@@ -28,6 +28,15 @@ export class DynamoRecordStore extends DocumentRecordStore<DocumentDynamodb> {
     options: Readonly<Partial<DocumentRecordStoreOptions<DocumentDynamodb>>>,
   ) {
     super('dynamodb', name, options.store, DocumentDynamodb, options.hasIsolationKeys);
+  }
+
+  /**
+   * What the document store supports, and concurrent `ensureIndex` calls: a new index settles for
+   * `indexRefreshMs` and up to 5 s before it is filled, and the waits of indexes asked at once
+   * overlap (`@leyyo/document-dynamodb` creates them in turn by itself).
+   */
+  override get capabilities(): StoreCapabilities {
+    return { ...super.capabilities, hasConcurrentIndexes: true };
   }
 
   /**

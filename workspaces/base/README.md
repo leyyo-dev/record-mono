@@ -46,7 +46,8 @@ const store = recordStores.get('main');
 
 - A store is attached once by name (`main` by default) and found with `recordStores.get(name?)`.
 - `store.capabilities` says what the database does natively (`hasUniqueIndexes`,
-  `hasTransactions`); `store.recordCapabilities` how it gives `claimDue`, `expire` and the clock
+  `hasTransactions`, and `hasConcurrentIndexes`: `ensureIndex` calls may run at the same time and
+  are faster for it, only DynamoDB so far; missing means one after the other); `store.recordCapabilities` how it gives `claimDue`, `expire` and the clock
   (`native`, `fallback` or `none`).
 - Tests use `MemoryRecordStore` of `@leyyo/record/testing`; every store runs the shared suites of
   `@leyyo/record-testing`. A memory store is open from its creation, so a test needs no

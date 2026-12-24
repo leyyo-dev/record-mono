@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-mssql",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Record stores of @leyyo/record on Microsoft SQL Server 2025 and Azure SQL, over @leyyo/sql-mssql: a (key, value json, cas) table per collection on the native json type",
   "keywords": [
     "leyyo",
@@ -60,7 +60,7 @@
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
     "@leyyo/record": "^0.1.0",
-    "@leyyo/record-sql": "^0.1.0",
+    "@leyyo/record-sql": "^0.1.14",
     "@leyyo/sql": "^2.0.0",
     "@leyyo/sql-mssql": "^2.0.16"
   },

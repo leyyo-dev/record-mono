@@ -21,6 +21,12 @@ export interface StoreCapabilities {
   readonly hasUniqueIndexes: boolean;
   /** `transaction` is atomic across records and collections. */
   readonly hasTransactions: boolean;
+  /**
+   * `ensureIndex` calls may run at the same time, for one collection and for several, and are
+   * faster for it: what makes a schema then asks for all the indexes of the store at once. A store
+   * that does not say is asked for one index after the other; `false` when missing.
+   */
+  readonly hasConcurrentIndexes?: boolean;
 }
 
 /**
