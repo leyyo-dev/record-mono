@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 (2026-12-24)
+
+mysql: measured the sort buffer and concurrent claimers on big records
+
 ## 0.1.13 (2026-12-24)
 
 a store can say that its indexes may be made at once (hasConcurrentIndexes, DynamoDB); the SQL drivers ask for the record-sql they use (common-2070)
