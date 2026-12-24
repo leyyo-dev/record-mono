@@ -318,8 +318,8 @@ export class DocumentStoreCollection extends StoreCollection<DocumentCollection>
     return this._call(undefined, () => this.native.aggregate(query));
   }
 
-  protected writeCollection(): Promise<void> {
-    return this._call(undefined, () => this.native.ensureCollection());
+  protected writeCollection(indexes: readonly StoreIndex[]): Promise<void> {
+    return this._call(undefined, () => this.native.ensureCollection(indexes));
   }
 
   protected writeIndex(index: StoreIndex): Promise<void> {

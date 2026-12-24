@@ -369,9 +369,13 @@ export abstract class StoreCollection<N = unknown> {
   /**
    * Creates the collection (a table, a container) unless it exists; run by a command
    * (`leyyo run entity.schema`), never on connect. A store without such objects does nothing.
+   *
+   * `indexes` are the ones `ensureIndex` is called for next: a store that builds an index faster
+   * with a new collection than on an existing one makes them along with it (DynamoDB), the others
+   * ignore them. They never replace `ensureIndex`.
    */
-  async ensureCollection(): Promise<void> {
-    await this._guarded('ensureCollection', () => this.writeCollection());
+  async ensureCollection(indexes: readonly StoreIndex[] = []): Promise<void> {
+    await this._guarded('ensureCollection', () => this.writeCollection(indexes));
   }
 
   /**
@@ -511,7 +515,7 @@ export abstract class StoreCollection<N = unknown> {
   /** Groups with a checked query. */
   protected abstract readGroups(query: StoreGroupQuery): Promise<StoreGroupResult>;
   /** Creates the collection unless it exists. */
-  protected abstract writeCollection(): Promise<void>;
+  protected abstract writeCollection(indexes: readonly StoreIndex[]): Promise<void>;
 
   /**
    * Reads what exists of the collection and its indexes; `undefined` by default, for a store that

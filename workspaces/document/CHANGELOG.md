@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (2026-12-24)
+
+ensureCollection takes the indexes made next, for a store that makes them with the collection (record-t103)
+
 ## 0.1.7 (2026-12-24)
 
 a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)

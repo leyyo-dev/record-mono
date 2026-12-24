@@ -100,6 +100,26 @@ describe('setup', () => {
     vi.restoreAllMocks();
   });
 
+  test('[record-t103] ensureCollection and ensureIndex hand the indexes on as they are given, a descending one too', async () => {
+    recordStores.$testReset();
+    documents.$testReset();
+    const store = DocumentMemory.create('indexed-doc').configure({}).attach();
+    const adapter = MemoryAdapter.create('indexed').store(store).attach();
+    await adapter.connect();
+    const proto = Object.getPrototypeOf(store.collection('items')) as {
+      ensureCollection(indexes: unknown): Promise<void>;
+      ensureIndex(index: unknown): Promise<void>;
+    };
+    const collections = vi.spyOn(proto, 'ensureCollection');
+    const made = vi.spyOn(proto, 'ensureIndex');
+    const newest = { name: 'ix_items_newest', fields: ['createdAt'], isDescending: true };
+    const items = adapter.collection('items');
+    await items.ensureCollection([newest]);
+    await items.ensureIndex(newest);
+    assert.deepEqual(collections.mock.calls, [[[newest]]]);
+    assert.deepEqual(made.mock.calls, [[newest]]);
+  });
+
   test('[entity-t437] a missing name or a store of another kind is a developer error', async () => {
     assert.equal(
       await testTool.rejectionCodeOf(() =>

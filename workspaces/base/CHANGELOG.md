@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.25 (2026-12-24)
+
+ensureCollection takes the indexes made next, for a store that makes them with the collection (record-t103)
+
 ## 0.1.24 (2026-12-24)
 
 indexes: StoreIndex.isDescending, passed on to the document stores
