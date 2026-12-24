@@ -859,6 +859,21 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
         'w:d',
       ]);
     });
+
+    test(`[record-t102] a regular expression decides on an empty text as on any other, and an empty expression matches every text`, async () => {
+      await col.upsert('e:a', { t: 'e', s: '' });
+      await col.upsert('e:b', { t: 'e', s: 'ab' });
+      await col.upsert('e:c', { t: 'e', s: 5 });
+      const e = { path: 't', op: 'eq', values: ['e'] } as const;
+      const found = (op: 'matches' | 'not-matches', pattern: string): Promise<string[]> =>
+        keys(e, { path: 's', op, values: [pattern], isRegexAllowed: true });
+      testMatch.same(await found('matches', '//'), ['e:a', 'e:b']);
+      testMatch.same(await found('not-matches', '//'), []);
+      testMatch.same(await found('matches', '/^a?$/'), ['e:a']);
+      testMatch.same(await found('not-matches', '/^a?$/'), ['e:b']);
+      testMatch.same(await found('matches', '/^a/'), ['e:b']);
+      testMatch.same(await found('not-matches', '/^a/'), ['e:a']);
+    });
   });
 
   describe(`transactions`, () => {

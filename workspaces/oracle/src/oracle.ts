@@ -31,6 +31,8 @@ const RANK = {
 const SEEK_BYTES = 900;
 // Before every string, so Oracle's empty string (NULL) still compares and sorts as one.
 const MARK = `'"'`;
+/** How `RegExp.source` writes an expression without a character. */
+const EMPTY_REGEX = '(?:)';
 // The longest text of a key of an index, per field.
 const INDEX_TEXT = 'VARCHAR2(1000)';
 // ORA-00955 (the name is taken), ORA-01408 (the columns are indexed already).
@@ -269,15 +271,12 @@ class OracleBuilder extends SqlBuilder {
   }
 
   /**
-   * A `/.../` value is a regular expression, matched against the whole text as a CLOB (a
-   * `VARCHAR2(4000)` reads a longer text as NULL, which never matched; entity-730); a `*` `?`
-   * pattern is a LIKE, its wildcards escaped.
+   * A `/.../` value is a regular expression (`_regex`); a `*` `?` pattern is a LIKE, its wildcards
+   * escaped.
    */
   protected matches(x: string, value: StoreScalar | undefined): string {
-    const at = this._at(x);
     return this.isRegex(value)
-      ? `REGEXP_LIKE(JSON_VALUE(${at.root}, '${sqlText.jsonPath(at.segments)}' RETURNING CLOB), ` +
-          `${this.param(this.pattern(value))}, 'c')`
+      ? this._regex(this._at(x), this.pattern(value))
       : this._like(
           x,
           this.like(value, (v: string) => sqlText.likeEscaped(v)),
@@ -307,6 +306,24 @@ class OracleBuilder extends SqlBuilder {
       return `JSON_EXISTS(${at.root}, '${path}[*]?(@ == ${literal})')`;
     }
     return `JSON_EXISTS(${at.root}, '${path}[*]?(@ == $v)' PASSING ${this.param(scalar)} AS "v")`;
+  }
+
+  /**
+   * The string at the place matches the expression, as a CLOB (a `VARCHAR2(4000)` reads a longer
+   * text as NULL, which never matched; entity-730). An empty text is NULL to `REGEXP_LIKE`, neither
+   * a match nor its opposite, so the expression is tried on it here; and JavaScript writes the
+   * empty expression as `(?:)`, which Oracle does not read (record-t102).
+   */
+  private _regex(at: At, pattern: string): string {
+    if (pattern === EMPTY_REGEX) {
+      return '1 = 1';
+    }
+    const path = sqlText.jsonPath(at.segments);
+    const isEmpty = `JSON_EXISTS(${at.root}, '${path}?(@ == "")')`;
+    const isMatch = `REGEXP_LIKE(JSON_VALUE(${at.root}, '${path}' RETURNING CLOB), ${this.param(pattern)}, 'c')`;
+    return new RegExp(pattern).test('')
+      ? `(${isEmpty} OR ${isMatch})`
+      : `(NOT ${isEmpty} AND ${isMatch})`;
   }
 
   /** The string at `x` is `LIKE` the pattern, escaped with a backslash. */

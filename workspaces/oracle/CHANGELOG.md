@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 (2026-12-24)
+
+oracle: a regular expression decides on an empty text, and the empty expression matches every text (record-t102)
+
 ## 0.1.8 (2026-12-24)
 
 a store can say that its indexes may be made at once (hasConcurrentIndexes, DynamoDB); the SQL drivers ask for the record-sql they use (common-2070)
