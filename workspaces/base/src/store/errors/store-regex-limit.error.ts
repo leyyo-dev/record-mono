@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../../namespace.ts';
+import { RECORD_INTERNAL_PARAMS } from '../../errors/internal-params.ts';
 
 /**
  * The store stopped a regular expression of a `matches` condition at a limit of its engine (the
@@ -8,5 +9,6 @@ import { FQN } from '../../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Record store {{connection}} stopped a regular expression at its limit ({{op}})',
+  internalParams: RECORD_INTERNAL_PARAMS,
 })
 export class StoreRegexLimitError extends UnprocessableContentError {}

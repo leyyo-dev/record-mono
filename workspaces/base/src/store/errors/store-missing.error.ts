@@ -1,8 +1,10 @@
 import { ErrorDef, NotFoundError } from '@leyyo/core';
 import { FQN } from '../../namespace.ts';
+import { RECORD_INTERNAL_PARAMS } from '../../errors/internal-params.ts';
 
 /** `replace`, `patch` or `remove` found no record with the key. */
 @ErrorDef(FQN, {
-  message: 'Record {{key}} does not exist in {{collection}}',
+  message: 'The {{collection}} record {{key}} does not exist',
+  internalParams: RECORD_INTERNAL_PARAMS,
 })
 export class StoreMissingError extends NotFoundError {}

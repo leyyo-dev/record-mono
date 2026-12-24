@@ -1,8 +1,10 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../../namespace.ts';
+import { RECORD_INTERNAL_PARAMS } from '../../errors/internal-params.ts';
 
 /** The record changed since it was read: its CAS does not match. */
 @ErrorDef(FQN, {
-  message: 'Record {{key}} in {{collection}} changed since it was read',
+  message: 'The {{collection}} record {{key}} changed since it was read',
+  internalParams: RECORD_INTERNAL_PARAMS,
 })
 export class StoreChangedError extends ConflictError {}

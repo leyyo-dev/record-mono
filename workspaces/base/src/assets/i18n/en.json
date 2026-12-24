@@ -9,13 +9,13 @@
     "none": "Not available"
   },
   "leyyo.record.error": {
-    "StoreExistsError": "Record {{key}} already exists in {{collection}}",
+    "StoreExistsError": "The {{collection}} record {{key}} already exists",
     "StoreAbortedError": "Record store {{connection}} stopped the call for another write or transaction; it may be tried again",
-    "StoreChangedError": "Record {{key}} in {{collection}} changed since it was read",
-    "StoreMissingError": "Record {{key}} does not exist in {{collection}}",
+    "StoreChangedError": "The {{collection}} record {{key}} changed since it was read",
+    "StoreMissingError": "The {{collection}} record {{key}} does not exist",
     "StoreUnavailableError": "Record store {{connection}} is unavailable ({{op}})",
     "StoreFailedError": "Record store {{connection}} failed ({{op}})",
     "StoreRegexLimitError": "Record store {{connection}} stopped a regular expression at its limit ({{op}})",
-    "RecordConflictError": "Record {{key}} in {{collection}} is not at the revision the write was based on"
+    "RecordConflictError": "The {{collection}} record {{key}} is not at the revision the write was based on"
   }
 }

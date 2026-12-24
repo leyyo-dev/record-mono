@@ -2,13 +2,18 @@ import { describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { MemoryRecordStore, MemoryStoreCollection } from '@leyyo/record/testing';
 import { recordStoreSuite, recordStoreUniqueSuite } from '@leyyo/record-testing';
-import { DeveloperError } from '@leyyo/core';
+import { DeveloperError, errorTexts } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
+  RecordConflictError,
   recordStores,
   storeMatcher,
+  StoreAbortedError,
   StoreChangedError,
   StoreExistsError,
   StoreFailedError,
+  StoreMissingError,
+  StoreRegexLimitError,
   StoreUnavailableError,
   type StoreOrder,
   type StoreQuery,
@@ -307,5 +312,58 @@ test('[record-t91] the memory store ends an order with the key in the direction 
   } finally {
     await store.close();
     recordStores.$testReset();
+  }
+});
+
+test('[record-t104] a taken unique value answers a caller with the key only, while the service reads the store, collection and index', async () => {
+  const store = MemoryRecordStore.create('answers').attach();
+  await store.connect();
+  const records = store.collection('people');
+  await records.ensureIndex({ name: 'unique_email', fields: ['email'], unique: true });
+  await records.insert('a', { email: 'x' });
+  try {
+    const taken = await testTool.rejectionOf(records.insert('b', { email: 'x' }));
+    assert.ok(taken instanceof StoreExistsError);
+    assert.equal(taken.params['connection'], 'answers');
+    assert.equal(taken.params['collection'], 'people');
+    assert.equal(taken.params['index'], 'unique_email');
+    assert.ok(taken.message.includes('people'));
+    const json = taken.toPublicJSON();
+    assert.deepEqual(json.params, { key: 'b' });
+    assert.equal(json.message, 'The record b already exists');
+    assert.equal(errorTexts.localize(taken), json.message);
+  } finally {
+    await store.close();
+    recordStores.$testReset();
+  }
+});
+
+test('[record-t105] every error class of the package keeps the store, collection, table, index and key fields out of an answer', () => {
+  const params = {
+    connection: 'main',
+    driver: 'memory',
+    database: 'shop',
+    collection: 'people',
+    table: 'people',
+    index: 'unique_email',
+    constraint: 'uq_email',
+    fields: ['email'],
+    key: 'b',
+    op: 'insert',
+  };
+  for (const cls of [
+    RecordConflictError,
+    StoreAbortedError,
+    StoreChangedError,
+    StoreExistsError,
+    StoreFailedError,
+    StoreMissingError,
+    StoreRegexLimitError,
+    StoreUnavailableError,
+  ]) {
+    const error = new cls(params);
+    assert.deepEqual(error.toPublicJSON().params, { key: 'b', op: 'insert' }, cls.name);
+    assert.equal(error.params['collection'], 'people', cls.name);
+    assert.equal(error.params['constraint'], 'uq_email', cls.name);
   }
 });

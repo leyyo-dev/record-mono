@@ -1,5 +1,6 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../../namespace.ts';
+import { RECORD_INTERNAL_PARAMS } from '../../errors/internal-params.ts';
 
 /**
  * The database stopped the call for another write or transaction (a deadlock, a serialization
@@ -10,5 +11,6 @@ import { FQN } from '../../namespace.ts';
 @ErrorDef(FQN, {
   message:
     'Record store {{connection}} stopped the call for another write or transaction; it may be tried again',
+  internalParams: RECORD_INTERNAL_PARAMS,
 })
 export class StoreAbortedError extends ConflictError {}
