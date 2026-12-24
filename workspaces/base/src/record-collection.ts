@@ -489,9 +489,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   private async _ensureOnce(): Promise<void> {
     const collection = this._ready();
     await collection.ensureCollection();
-    for (const index of this._storeIndexes()) {
-      await collection.ensureIndex(index);
-    }
+    await collection.ensureIndexes(this._storeIndexes());
   }
 
   /** The indexes as the store takes them: named `ix_{table}_{name}`. */

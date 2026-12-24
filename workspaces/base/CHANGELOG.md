@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23 (2026-12-24)
+
+the indexes of a record collection are made at once where the store takes that (StoreCollection.ensureIndexes)
+
 ## 0.1.22 (2026-12-24)
 
 a store can say that its indexes may be made at once (hasConcurrentIndexes, DynamoDB); the SQL drivers ask for the record-sql they use (common-2070)
