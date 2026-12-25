@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-25)
+
+record: transactions, locks, counters and queued writes hold in every driver
+
 ## 0.1.14 (2026-12-24)
 
 oracle: a regular expression decides on an empty text, and the empty expression matches every text (record-t102)

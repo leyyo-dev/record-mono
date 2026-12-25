@@ -7,11 +7,18 @@ import {
   recordStoreUniqueSuite,
   type RecordStoreSuiteFactory,
 } from '@leyyo/record-testing';
-import { recordStores, StoreRegexLimitError } from '@leyyo/record';
+import {
+  recordStores,
+  StoreExistsError,
+  StoreMissingError,
+  StoreRegexLimitError,
+} from '@leyyo/record';
+import { SqlStoreCollection } from '@leyyo/record-sql';
 import { MysqlRecordStore } from '@leyyo/record-mysql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlJoinedSuite } from '../../../test/sql-joined.ts';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlRaceSuite } from '../../../test/sql-race.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
@@ -59,6 +66,42 @@ describe.skipIf(!isSet)('mysql', () => {
   });
   recordStoreSuite(2, create);
   recordStoreUniqueSuite(2, 5, create);
+});
+
+describe.skipIf(!isSet)('mysql tables with a padded key', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mysql',
+    target: 'MySQL 8.4 (mysql:8.4)',
+    kind: 'container',
+  });
+
+  test('[record-t109] a table made with the older collation of the key reads and removes the very key too, and takes both keys after the change of the README', async () => {
+    const { collection, dispose } = await create(`padded_${String(Date.now())}`);
+    try {
+      assert.ok(collection instanceof SqlStoreCollection);
+      assert.ok(collection.store instanceof MysqlRecordStore);
+      const { table } = collection;
+      const database = collection.store.native;
+      const collate = (name: string): Promise<unknown> =>
+        database.execute(
+          `ALTER TABLE ${table} MODIFY \`key\` VARCHAR(250) CHARACTER SET utf8mb4 COLLATE ${name} NOT NULL`,
+        );
+      await collate('utf8mb4_bin');
+      await collection.insert('ali', { n: 1 });
+      assert.equal(await collection.get('ali '), undefined);
+      await assert.rejects(collection.remove('ali '), StoreMissingError);
+      await assert.rejects(collection.replace('ali ', { n: 2 }), StoreMissingError);
+      await assert.rejects(collection.upsert('ali ', { n: 2 }), StoreExistsError);
+      await collate('utf8mb4_0900_bin');
+      await collection.upsert('ali ', { n: 2 });
+      assert.deepEqual((await collection.get('ali'))?.value, { n: 1 });
+      assert.deepEqual((await collection.get('ali '))?.value, { n: 2 });
+    } finally {
+      await dispose?.();
+      recordStores.$testReset();
+      sqls.$testReset();
+    }
+  });
 });
 
 describe.skipIf(!isSet)('mysql indexes', () => {
@@ -119,6 +162,35 @@ describe.skipIf(!isSet)('mysql races', () => {
         },
       };
     },
+  });
+});
+
+describe.skipIf(!isSet)('mysql transactions', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mysql',
+    target: 'MySQL 8.4 (mysql:8.4)',
+    kind: 'container',
+  });
+  sqlJoinedSuite(SqlMysql, async (name, acquireTimeoutMs) => {
+    const database = SqlMysql.create('joined-db')
+      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .attach();
+    await database.connect();
+    await database.execute(`CREATE SCHEMA ${name}`);
+    const store = MysqlRecordStore.create('joined').database(database).schema(name).attach();
+    await store.connect();
+    const collection = store.collection('items');
+    await collection.ensureCollection();
+    return {
+      database,
+      collection,
+      dispose: async () => {
+        await database.execute(`DROP DATABASE IF EXISTS ${name}`);
+        await database.close();
+        recordStores.$testReset();
+        sqls.$testReset();
+      },
+    };
   });
 });
 

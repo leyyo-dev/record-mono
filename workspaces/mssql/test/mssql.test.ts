@@ -12,6 +12,7 @@ import { MssqlRecordStore } from '@leyyo/record-mssql';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlJoinedSuite } from '../../../test/sql-joined.ts';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlRaceSuite } from '../../../test/sql-race.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
@@ -56,6 +57,7 @@ const create: RecordStoreSuiteFactory = async (name) => {
   await collection.ensureCollection();
   return {
     collection,
+    hasPaddedKeys: true,
     dispose: async () => {
       await dropSchema(database, name);
       await database.close();
@@ -206,6 +208,36 @@ describe.skipIf(!isSet)('a name something else holds', () => {
       await store.native.execute(`DROP VIEW IF EXISTS [${name}].[held]`);
       await dispose();
     }
+  });
+});
+
+describe.skipIf(!isSet)('mssql transactions', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-mssql',
+    target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
+    kind: 'container',
+  });
+  sqlJoinedSuite(SqlMssql, async (name, acquireTimeoutMs) => {
+    const database = SqlMssql.create('joined-db')
+      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .native({ options: { trustServerCertificate: true } })
+      .attach();
+    await database.connect();
+    await database.execute(`CREATE SCHEMA ${name}`);
+    const store = MssqlRecordStore.create('joined').database(database).schema(name).attach();
+    await store.connect();
+    const collection = store.collection('items');
+    await collection.ensureCollection();
+    return {
+      database,
+      collection,
+      dispose: async () => {
+        await dropSchema(database, name);
+        await database.close();
+        recordStores.$testReset();
+        sqls.$testReset();
+      },
+    };
   });
 });
 

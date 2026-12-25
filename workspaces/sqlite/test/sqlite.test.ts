@@ -1,5 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { container, token } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { recordStores, StoreExistsError } from '@leyyo/record';
 import {
@@ -203,6 +204,51 @@ describe('a database of its own', () => {
     );
     assert.equal(error, own);
     assert.equal(await items.get('c'), undefined);
+  });
+
+  test('[record-t128] with one connection, counters and collections that join no transaction stay in the open one', async () => {
+    const store = await memoryStore('one');
+    const items = store.collection('items');
+    await items.ensureCollection();
+    const undo = new TypeError('undo');
+    const error = await testTool.rejectionOf(
+      store.native.transaction(async () => {
+        assert.equal(await items.increment('ids'), 1);
+        await store.outsideTransaction(() => items.insert('a', { n: 1 }));
+        await store.collection('made').ensureCollection();
+        throw undo;
+      }),
+    );
+    assert.equal(error, undo);
+    assert.equal(await items.get('a'), undefined);
+    assert.equal(await items.increment('ids'), 1);
+  });
+
+  test('[record-t148] a store that is not connected finds the transaction of its database by name, token or itself, and none before that is there', async () => {
+    const setup = SqliteRecordStore.create('by-name').database('lazy-db').attach();
+    // Nothing of the name yet: no error, and nothing opened.
+    assert.equal(setup.isInTransaction, false);
+    const database = SqlSqlite.create('lazy-db').configure({ file: ':memory:' }).attach();
+    const key = token<SqlSqlite>('test.record.LazyDatabase');
+    const byToken = SqliteRecordStore.create('by-token').database(key).attach();
+    assert.equal(byToken.isInTransaction, false);
+    container.provide(key, { useValue: database });
+    const itself = SqliteRecordStore.create('itself').database(database).attach();
+    const stores = [setup, byToken, itself];
+    testMatch.same(
+      stores.map((s) => s.isInTransaction),
+      [false, false, false],
+    );
+    assert.equal(database.isConnected, false);
+    await database.connect();
+    await database.transaction(() => {
+      testMatch.same(
+        stores.map((s) => s.isInTransaction),
+        [true, true, true],
+      );
+      return Promise.resolve();
+    });
+    await database.close();
   });
 
   test('[record-t27] claims fall back to the CAS loop; expiry and the clock run in SQLite', () => {

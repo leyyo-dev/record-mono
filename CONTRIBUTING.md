@@ -450,7 +450,7 @@ using PRIMARY`. The conditions, the keyset condition and the parameters are thos
     (`collection`, `key`, `op`) on SQL; the call's and then the document error's on a document
     store, whose own win.
   - "Nothing was written" holds because a SQL statement runs alone or in a transaction the store
-    rolls back (`stepTransaction`), also for MySQL's lock wait timeout (1205), which by itself
+    rolls back (`SqlRecordStore.inTransaction`), also for MySQL's lock wait timeout (1205), which by itself
     rolls back only the statement; a document store answers `DocumentConflictError` for one
     document or for a transaction it cancelled. One case writes something: DynamoDB's index fill
     (`ensureIndex`) stopped by an item that keeps changing leaves the copies it made; the step is

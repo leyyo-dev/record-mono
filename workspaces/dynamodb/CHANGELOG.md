@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 (2026-12-25)
+
+record: transactions, locks, counters and queued writes hold in every driver
+
 ## 0.1.6 (2026-12-24)
 
 tests: the import conditions come from @leyyo/test, with module-sync (common-2070)

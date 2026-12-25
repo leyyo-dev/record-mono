@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   type BaseError,
+  type ErrorParams,
   config,
   connections,
   Injectable,
@@ -13,6 +14,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  PooledRecordStore,
   recordStores,
   RecordStoreHost,
   RecordStoreSetup,
@@ -277,5 +279,88 @@ describe('record stores attached inside a bootstrap hook (record-39)', () => {
       await lifecycle.stop();
     }
     assert.equal(late.isConnected, false);
+  });
+});
+
+/** A connection of another package that takes no signal; its open waits for `gate`. */
+class SlowConnection {
+  isConnected = false;
+  opens = 0;
+  gate: Promise<void> | undefined;
+
+  async connect(): Promise<void> {
+    this.opens++;
+    await this.gate;
+    this.isConnected = true;
+  }
+
+  ping(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+/** A store over it, as the SQL and document adapters are. */
+class SlowStore extends PooledRecordStore<SlowConnection> {
+  readonly capabilities = MemoryRecordStore.create('caps').attach().capabilities;
+
+  static over(connection: SlowConnection): RecordStoreSetup<SlowStore> {
+    return new RecordStoreSetup<SlowStore>('slow', (_, n) => new SlowStore(n, connection));
+  }
+
+  protected constructor(name: string | undefined, connection: SlowConnection) {
+    super('slow', name, connection, SlowConnection);
+  }
+
+  mapped<T>(_params: ErrorParams, call: () => Promise<T>): Promise<T> {
+    return call();
+  }
+
+  collection(): never {
+    throw new ServiceUnavailableError();
+  }
+
+  protected lookup(): undefined {
+    return undefined;
+  }
+
+  protected runTransaction(): never {
+    throw new ServiceUnavailableError();
+  }
+}
+
+describe('an aborted open of a pooled store', () => {
+  test('[record-t110] fails at once, also over a connection that takes no signal, and the next connect opens again', async () => {
+    const connection = new SlowConnection();
+    connection.gate = new Promise<void>(() => undefined);
+    const store = SlowStore.over(connection).attach();
+    const controller = new AbortController();
+    const connecting = store.connect(controller.signal);
+    await testTool.settle(1);
+    controller.abort();
+    const error = await testTool.rejectionOf(connecting);
+    assert.ok(error instanceof StoreUnavailableError);
+    testMatch.like(error.params, { connection: 'slow', reason: 'aborted' });
+    await assert.rejects(store.connect(controller.signal), StoreUnavailableError);
+    assert.equal(connection.opens, 1);
+    connection.gate = undefined;
+    await store.connect(new AbortController().signal);
+    assert.equal(store.isConnected, true);
+  });
+
+  test('[record-t111] the deadline of a shared first open reaches the store', async () => {
+    config.$testReset();
+    config.load({
+      sources: [testTool.source({ CONNECTIONS_START_TRIES: 1, CONNECTIONS_OPEN_TIMEOUT_MS: '30' })],
+    });
+    const store = ColdStore.cold('seen').attach();
+    const signals: (AbortSignal | undefined)[] = [];
+    store.connect = (signal?: AbortSignal): Promise<void> => {
+      signals.push(signal);
+      return Promise.resolve();
+    };
+    const host = new RecordStoreHost();
+    await host.connect();
+    assert.ok(signals[0] instanceof AbortSignal);
+    await host.close();
   });
 });

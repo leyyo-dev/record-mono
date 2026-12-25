@@ -1,4 +1,5 @@
-import { BaseError, connections, DeveloperError } from '@leyyo/core';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { BaseError, connections, DeveloperError, logger } from '@leyyo/core';
 import type { StoreCollection, StoreRecord, StoreValue } from './collection.ts';
 import type { RecordConnectionScope } from './record-connection-scope.ts';
 import type { StoreCapabilityMode } from './store-capability-mode.ts';
@@ -11,6 +12,9 @@ const DEFAULT_SCOPE: RecordConnectionScope = 'process';
 
 /** The durability of a store that does not say (a getter, so adapters can override it). */
 const DEFAULT_DURABILITY: StoreDurability = 'durable';
+
+/** Whether a store that does not say is in an open transaction (a getter, for the adapters). */
+const NOT_IN_TRANSACTION = false;
 
 /** The name of a record store created without one, the same as every leyyo connection's. */
 export const RECORD_DEFAULT_NAME = 'main';
@@ -71,7 +75,20 @@ export interface StoreTransaction {
   replace(collection: StoreCollection, record: StoreRecord, value: StoreValue): Promise<void>;
   /** Removes a record read by this transaction. */
   remove(collection: StoreCollection, record: StoreRecord): Promise<void>;
+  /**
+   * Runs `work` once the writes are committed, in the order given; never after a rollback, and
+   * once for a transaction the store ran several times. In a transaction that joined an open one
+   * of the database (`RecordStore.isInTransaction`) it runs after the commit of that one, which is
+   * later than the end of `RecordStore.transaction`. A throw of the work is logged. For what must
+   * follow the data: a cache to clear, a worker to wake.
+   */
+  afterCommit(work: () => void): void;
 }
+
+/** The transaction an adapter hands to `runTransaction`; the store adds the rest. */
+export type StoreTransactionWrites = Omit<StoreTransaction, 'afterCommit'>;
+
+const log = logger.named('leyyo.record.RecordStore');
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 
@@ -210,8 +227,12 @@ export abstract class RecordStore<N = unknown> {
     }
   }
 
-  /** Connects; the lifecycle calls it at bootstrap. */
-  abstract connect(): Promise<void>;
+  /**
+   * Connects; the lifecycle calls it at bootstrap.
+   * @param signal ends the wait at the deadline of `connections` (`CONNECTIONS_OPEN_TIMEOUT_MS` of
+   * `@leyyo/core`): a store that waits for a server fails at once then, so the next call tries again.
+   */
+  abstract connect(signal?: AbortSignal): Promise<void>;
 
   /** Lets go of the connection; the lifecycle calls it at shutdown. */
   abstract close(): Promise<void>;
@@ -253,8 +274,75 @@ export abstract class RecordStore<N = unknown> {
   }
 
   /**
+   * Whether the running call is inside an open transaction of the store's database that the writes
+   * of the store join (the `transaction` and `@Transactional` of `@leyyo/sql` around a SQL store):
+   * its writes are kept only when that one commits. Always `false` for a store whose database has
+   * no such transactions, and inside the work of `transaction`, whose writes go through its `tx`.
+   */
+  get isInTransaction(): boolean {
+    return NOT_IN_TRANSACTION;
+  }
+
+  /**
+   * Runs `work` once the writes the call made so far are committed: at once, or, inside an open
+   * transaction the store joined (`isInTransaction`), after its commit and never after its
+   * rollback. A throw of the work is logged. For what follows a single write (a cache to clear);
+   * inside `transaction` use `tx.afterCommit`.
+   */
+  afterCommit(work: () => void): void {
+    this._ran(work);
+  }
+
+  /**
+   * Notes the open transaction of the call (`isInTransaction`) and answers a check that throws once
+   * it ended. A call that waits, or has several steps, runs it right before each write: when its
+   * caller gave the transaction up meanwhile (a `Promise.all` one of whose writes failed), the
+   * write would run on its own and stay, after the rollback of the others. Without an open
+   * transaction the check does nothing.
+   */
+  transactionCheck(): () => void {
+    return () => undefined;
+  }
+
+  /**
+   * Runs `work` outside the open transaction the store would join (`isInTransaction`), on
+   * connections of its own: its writes are kept whatever becomes of that transaction, and they
+   * hold no lock until its end. For what must be seen by others at once (a lease, a claim). It
+   * takes a second connection of the pool meanwhile, and waits forever for a row the open
+   * transaction itself has locked, so it touches only records that one does not. On MySQL and
+   * SQL Server it can wait for a gap too: when the open transaction upserted a new record or patched a
+   * missing one (on MySQL also removed one), a new record whose key lies in the same gap between two
+   * keys of that table waits as well. SQLite has one
+   * connection: there the work stays in the transaction.
+   */
+  outsideTransaction<T>(work: () => Promise<T>): Promise<T> {
+    return work();
+  }
+
+  /**
+   * Runs `work` as one whole of the open transaction the store joined (`isInTransaction`): when it
+   * throws, its writes are undone (a savepoint) and the error goes on, so the caller may catch it
+   * and commit the rest. Works at once in one transaction run one after the other, and other writes
+   * called meanwhile wait for their end; so `work` never awaits a write that was called outside it:
+   * an SQL store ends that one with `leyyo.record.sql.savepoint-wait` after 15 seconds. Without an open transaction it only runs
+   * `work`.
+   */
+  savepoint<T>(work: () => Promise<T>): Promise<T> {
+    return work();
+  }
+
+  /**
+   * `savepoint` for work of leyyo's own that awaits nothing of its caller (`insertMany`): the writes
+   * called beside it wait for its end however long it takes, since it never waits for them.
+   * @internal
+   */
+  ownSavepoint<T>(work: () => Promise<T>): Promise<T> {
+    return this.savepoint(work);
+  }
+
+  /**
    * Runs the work in a transaction; an error thrown by the work rolls it back and comes out as it
-   * was thrown.
+   * was thrown. Inside an open transaction of the database (`isInTransaction`) the work joins it.
    * @throws {DeveloperError} `leyyo.record.store.no-transactions` when the adapter has none.
    */
   async transaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
@@ -273,16 +361,21 @@ export abstract class RecordStore<N = unknown> {
     // The errors of the transaction's own calls; any other error of the work is the work's own and
     // comes out as it was thrown (a `TypeError` too, never a `StoreFailedError`).
     let own: { readonly error: unknown } | undefined;
-    return this._guarded(
+    const isJoined = this.isInTransaction;
+    const check = this.transactionCheck();
+    const inCall = AsyncLocalStorage.snapshot();
+    let committed: (() => void)[] = [];
+    const result = await this._guarded(
       'transaction',
-      () =>
-        this.runTransaction(async (tx) => {
+      () => {
+        check();
+        return this.runTransaction(async (tx) => {
+          // The store may run the work again: only what the last run left follows the commit.
+          const later: (() => void)[] = [];
+          committed = later;
           const fromStore = new Set<unknown>();
           let active = true;
-          const watch = async <R>(
-            collection: StoreCollection,
-            call: () => Promise<R>,
-          ): Promise<R> => {
+          const assertActive = (): void => {
             if (!active) {
               throw new DeveloperError(
                 'leyyo.record.store.closed-transaction',
@@ -294,6 +387,12 @@ export abstract class RecordStore<N = unknown> {
                 },
               );
             }
+          };
+          const watch = async <R>(
+            collection: StoreCollection,
+            call: () => Promise<R>,
+          ): Promise<R> => {
+            assertActive();
             if (collection.store !== this) {
               throw new DeveloperError(
                 'leyyo.record.store.foreign-collection',
@@ -318,6 +417,18 @@ export abstract class RecordStore<N = unknown> {
             insert: (c, key, value) => watch(c, () => tx.insert(c, key, value)),
             replace: (c, record, value) => watch(c, () => tx.replace(c, record, value)),
             remove: (c, record) => watch(c, () => tx.remove(c, record)),
+            afterCommit: (after) => {
+              assertActive();
+              if (isJoined) {
+                check();
+                // Kept or undone with the open transaction of the call.
+                inCall(() => {
+                  this.afterCommit(after);
+                });
+              } else {
+                later.push(after);
+              }
+            },
           };
           TRANSACTION_STORES.set(watched, this);
           try {
@@ -330,9 +441,14 @@ export abstract class RecordStore<N = unknown> {
           } finally {
             active = false;
           }
-        }),
+        });
+      },
       (e) => own !== undefined && own.error === e,
     );
+    for (const after of committed) {
+      this._ran(after);
+    }
+    return result;
   }
 
   /** Sends a ping. */
@@ -357,7 +473,21 @@ export abstract class RecordStore<N = unknown> {
     );
   }
   /** Runs the work atomically; rethrows the work's own error. */
-  protected abstract runTransaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T>;
+  protected abstract runTransaction<T>(
+    work: (tx: StoreTransactionWrites) => Promise<T>,
+  ): Promise<T>;
+
+  /** Runs work that follows a commit; its failure is logged, the writes stay. */
+  private _ran(work: () => void): void {
+    try {
+      work();
+    } catch (e) {
+      log.warn('work after the commit of a transaction failed', BaseError.cast(e), {
+        connection: this.name,
+        driver: this.tech,
+      });
+    }
+  }
 
   private async _guarded<T>(
     op: string,

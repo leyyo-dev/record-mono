@@ -69,12 +69,24 @@ database, not this package:
   statements (`SqlBuilder.isSplit`: the rows that have the field, bounded by the place, then
   the rows without it when the first came short), in every dialect (record-t88).
 - Writes are guarded by the `cas` column; upserts, patches and counters read the row locked in a
-  transaction. Each adapter runs transactions on one connection of its driver. The errors of the
+  transaction of `@leyyo/sql` (`SqlBase.transaction`), so they keep the limits of its connection
+  (`pool.acquireTimeoutMs`, `statementTimeoutMs`) and join a transaction of the same database the caller has open, as
+  the single-statement writes do. The errors of the
   database (its statements, BEGIN, COMMIT) come out as errors of `@leyyo/record`; an error of the
   work's own comes out as it was thrown (`SqlRecordStore.transact`). A deadlock or a
   serialization failure (`SqlDeadlockError`) comes out as `StoreAbortedError`, the database's
   error as its cause: the transaction was rolled back and may run again (record-t94). PostgreSQL answers a COMMIT
   of a failed transaction with ROLLBACK: that is a `SqlDatabaseError`, never a success (entity-t495).
+- **Behaviour change (2026-12-25):** upserts, patches and claims inside an open transaction of the
+  database (`@Transactional`, `database.transaction(...)`) are committed or rolled back with it
+  (record-t112). Before, they ran on a second connection: they stayed after a rollback, and waited for a
+  row the transaction itself held. On MySQL and Oracle such a write waited without a limit for a
+  free connection or for the server (record-t113). A counter, a table and an index are written outside
+  it, on a second connection of the pool (record-t123, record-t126; none free in time is
+  `leyyo.record.sql.pool-too-small`, record-t134), and a collection with
+  `shouldJoinTransaction: false` does everything outside (record-t125). Inside it a deadlock comes out
+  as the `SqlDeadlockError` itself and nothing is tried again, so `transaction(work, { retries })`
+  works (record-t121). See "Transactions" of `@leyyo/record`.
 - `matches` runs a `*` `?` pattern as `LIKE`, the wildcards of `LIKE` in it escaped per dialect;
   only a regular expression (`/.../`) goes to the database's regular expressions.
 - `.database(...)` takes the database by its name, a DI token or itself (`PooledRecordStore` of

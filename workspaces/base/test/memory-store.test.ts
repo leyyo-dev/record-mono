@@ -367,3 +367,12 @@ test('[record-t105] every error class of the package keeps the store, collection
     assert.equal(error.params['constraint'], 'uq_email', cls.name);
   }
 });
+
+test('[record-t116] a selected path that is no field of the record gives nothing, never an inherited member', () => {
+  const value = JSON.parse('{"n":1,"a":{"b":2},"__proto__":{"x":3}}') as StoreValue;
+  assert.deepEqual(
+    storeMatcher.project(value, ['constructor', 'a.toString', '__proto__.x', 'a.b', 'n']),
+    { n: 1, a: { b: 2 } },
+  );
+  assert.equal(({} as Record<string, unknown>)['x'], undefined);
+});

@@ -409,20 +409,23 @@ export class SqliteRecordStore extends SqlRecordStore<SqlSqlite> {
   }
 
   /**
+   * Stays in the open transaction: SQLite's one connection is held by it, and work outside would
+   * wait for its end forever. No other writer runs meanwhile, so a counter blocks nobody; its
+   * number is taken back with the records of a rollback.
+   */
+  override outsideTransaction<T>(work: () => Promise<T>): Promise<T> {
+    return work();
+  }
+
+  /**
    * Runs the work in a transaction of `@leyyo/sql-sqlite`, which holds the connection until it
    * ends: the other statements of the process wait for it. Inside a transaction of the same
    * database (`sqls`' `transaction`), the work joins it.
    */
-  async inTransaction<T>(work: (session: SqlSession) => Promise<T>): Promise<T> {
+  override async inTransaction<T>(work: (session: SqlSession) => Promise<T>): Promise<T> {
     this._prepare();
-    return this.native.transaction((tx) =>
-      work({
-        run: async (sql, params) => {
-          const result = await tx.execute(sql, [...(params ?? [])]);
-          return { rows: result.rows, affected: result.affected };
-        },
-      }),
-    );
+    // The one connection is held until the end: what the work calls joins, or it would wait for itself.
+    return this.native.transaction((tx) => work(this.sessionOf(tx)));
   }
 
   /**

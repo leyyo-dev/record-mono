@@ -168,6 +168,18 @@ export abstract class StoreCollection<N = unknown> {
     return this._guarded('get', () => this.readOne(key));
   }
 
+  /**
+   * The record of the key as it is now, or `undefined`. In an open transaction the store joined
+   * (`RecordStore.isInTransaction`) a plain read may show the state of its first read (MySQL's
+   * `REPEATABLE READ`), without what other writers committed since, while a write meets the row of
+   * now: there the row is read with a lock, held until the end of that transaction. Elsewhere it
+   * is `get`.
+   */
+  async getCurrent(key: string): Promise<StoreRecord | undefined> {
+    this._key(key);
+    return this._guarded('get', () => this.readCurrent(key));
+  }
+
   /** The records of the keys, in their order; `undefined` for each missing one. */
   async getMany(keys: readonly string[]): Promise<(StoreRecord | undefined)[]> {
     keys.forEach((k) => {
@@ -192,7 +204,7 @@ export abstract class StoreCollection<N = unknown> {
   async insert(key: string, value: StoreValue): Promise<string | undefined> {
     this._key(key);
     this._value(value);
-    return this._guarded('insert', () => this.writeNew(key, value));
+    return this._written('insert', () => this.writeNew(key, value));
   }
 
   /**
@@ -207,14 +219,14 @@ export abstract class StoreCollection<N = unknown> {
   ): Promise<string | undefined> {
     this._key(key);
     this._value(value);
-    return this._guarded('replace', () => this.writeReplace(key, value, options));
+    return this._written('replace', () => this.writeReplace(key, value, options));
   }
 
   /** Writes a record whether or not it exists; returns its CAS. */
   async upsert(key: string, value: StoreValue): Promise<string | undefined> {
     this._key(key);
     this._value(value);
-    return this._guarded('upsert', () => this.writeUpsert(key, value));
+    return this._written('upsert', () => this.writeUpsert(key, value));
   }
 
   /**
@@ -231,7 +243,7 @@ export abstract class StoreCollection<N = unknown> {
     this._key(key);
     Object.keys(patch.set ?? {}).forEach((p) => storeCheck.path(p));
     (patch.unset ?? []).forEach((p) => storeCheck.path(p));
-    return this._guarded('patch', () => this.writePatch(key, patch, options));
+    return this._written('patch', () => this.writePatch(key, patch, options));
   }
 
   /**
@@ -241,12 +253,16 @@ export abstract class StoreCollection<N = unknown> {
    */
   async remove(key: string, options: StoreWriteOptions = {}): Promise<void> {
     this._key(key);
-    await this._guarded('remove', () => this.writeRemove(key, options));
+    await this._written('remove', () => this.writeRemove(key, options));
   }
 
   /**
-   * Adds to a counter atomically and returns the new value; for numeric ids.
-   * @throws {DeveloperError} `leyyo.record.store.invalid-increment`.
+   * Adds to a counter atomically and returns the new value; for numeric ids. Inside an open
+   * transaction of an SQL database it still counts outside it, on a second connection of the pool:
+   * a pool with no connection to spare for it fails (`leyyo.record.sql.pool-too-small`). Never
+   * write the counter's record in that transaction (to seed it): its lock would hold the counter
+   * back, so it is refused (`leyyo.record.sql.counter-in-transaction`).
+   * @throws {DeveloperError} `leyyo.record.store.invalid-increment`, and the two above.
    */
   async increment(key: string, step: StoreIncrement = {}): Promise<number> {
     this._key(key);
@@ -350,7 +366,7 @@ export abstract class StoreCollection<N = unknown> {
   async claimDue(claim: StoreClaim): Promise<StoreRecord[]> {
     this.store.need('claimDue');
     this._claim(claim);
-    return this._guarded('claimDue', () => this.writeClaim(claim));
+    return this._written('claimDue', () => this.writeClaim(claim));
   }
 
   /**
@@ -363,7 +379,7 @@ export abstract class StoreCollection<N = unknown> {
   async expire(path: string, now: number): Promise<number> {
     this.store.need('expire');
     storeCheck.path(path);
-    return this._guarded('expire', () => this.writeExpire(path, now));
+    return this._written('expire', () => this.writeExpire(path, now));
   }
 
   /**
@@ -472,6 +488,10 @@ export abstract class StoreCollection<N = unknown> {
 
   /** Reads a record. */
   protected abstract readOne(key: string): Promise<StoreRecord | undefined>;
+  /** Reads a record for `getCurrent`; `readOne` by default. */
+  protected readCurrent(key: string): Promise<StoreRecord | undefined> {
+    return this.readOne(key);
+  }
   /** Reads records in the order of the keys. */
   protected abstract readMany(keys: readonly string[]): Promise<(StoreRecord | undefined)[]>;
   /** Checks a key. */
@@ -569,6 +589,7 @@ export abstract class StoreCollection<N = unknown> {
     claim: StoreClaim,
     taken: Set<string>,
   ): Promise<StoreRecord[]> {
+    const check = this.store.transactionCheck();
     const where = this.claimWhere(claim);
     const claimed: StoreRecord[] = [];
     for (let round = 0; round < CLAIM_ROUNDS && claimed.length < claim.limit; round++) {
@@ -585,6 +606,7 @@ export abstract class StoreCollection<N = unknown> {
           continue;
         }
         const value = this.claimed(record.value, claim);
+        check();
         try {
           const cas = await this.writeReplace(
             record.key,
@@ -724,6 +746,15 @@ export abstract class StoreCollection<N = unknown> {
         },
       );
     }
+  }
+
+  /** `_guarded` of a write: none after the open transaction of the call ended (`transactionCheck`). */
+  private _written<T>(op: string, call: () => Promise<T>): Promise<T> {
+    const check = this.store.transactionCheck();
+    return this._guarded(op, () => {
+      check();
+      return call();
+    });
   }
 
   private async _guarded<T>(op: string, call: () => Promise<T>): Promise<T> {

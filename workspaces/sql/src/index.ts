@@ -21,5 +21,4 @@ export {
   type SqlRecordStoreOptions,
   type SqlRun,
   type SqlSession,
-  type SqlTransactionSteps,
 } from './sql-store.ts';

@@ -2,7 +2,7 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { StoreRegexLimitError, type StoreWhere } from '@leyyo/record';
+import { recordStores, StoreRegexLimitError, type StoreWhere } from '@leyyo/record';
 import {
   recordStoreSuite,
   recordStoreUniqueSuite,
@@ -12,6 +12,7 @@ import { OracleRecordStore } from '@leyyo/record-oracle';
 import { SqlDatabaseError, sqls, type SqlServerOptions } from '@leyyo/sql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlJoinedSuite } from '../../../test/sql-joined.ts';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
 
@@ -135,6 +136,36 @@ describe.skipIf(!isSet)('what is particular to Oracle', () => {
       await target.dispose?.();
       await col.store.close();
     }
+  });
+});
+
+describe.skipIf(!isSet)('oracle transactions', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-oracle',
+    target: 'Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)',
+    kind: 'container',
+  });
+  sqlJoinedSuite(SqlOracle, async (name, acquireTimeoutMs) => {
+    const database = SqlOracle.create('joined-db')
+      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .attach();
+    await database.connect();
+    await database.execute(`CREATE USER "${name}" NO AUTHENTICATION`);
+    await database.execute(`ALTER USER "${name}" QUOTA UNLIMITED ON USERS`);
+    const store = OracleRecordStore.create('joined').database(database).schema(name).attach();
+    await store.connect();
+    const collection = store.collection('items');
+    await collection.ensureCollection();
+    return {
+      database,
+      collection,
+      dispose: async () => {
+        await database.execute(`DROP USER "${name}" CASCADE`);
+        await database.close();
+        recordStores.$testReset();
+        sqls.$testReset();
+      },
+    };
   });
 });
 

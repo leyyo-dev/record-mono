@@ -15,7 +15,7 @@ import {
   type StoreQuery,
   type StoreRecord,
   type StoreSchemaState,
-  type StoreTransaction,
+  type StoreTransactionWrites,
   type StoreValue,
   type StoreWhere,
   type StoreWriteOptions,
@@ -301,7 +301,7 @@ export class MemoryRecordStore extends RecordStore<Data> {
     return Promise.resolve(this._clock());
   }
 
-  protected async runTransaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
+  protected async runTransaction<T>(work: (tx: StoreTransactionWrites) => Promise<T>): Promise<T> {
     const pending = new Map<string, MemoryTransactionCollection>();
     const staged = (collection: StoreCollection): MemoryTransactionCollection => {
       let found = pending.get(collection.name);

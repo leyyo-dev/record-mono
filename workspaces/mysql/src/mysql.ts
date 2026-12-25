@@ -10,13 +10,9 @@ import {
   type SqlRecordStoreOptions,
   type SqlSeekOp,
   type SqlSelectNode,
-  type SqlSession,
   sqlText,
 } from '@leyyo/record-sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
-
-/** The mysql2 pool of a MySQL database. */
-type MysqlPool = SqlMysql['native'];
 
 // The JSON types of numbers.
 const NUMBER_NAMES = ['INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL'] as const;
@@ -260,6 +256,10 @@ class MysqlBuilder extends SqlBuilder {
  */
 class MysqlDialect extends SqlDialect {
   readonly hasUniqueIndexes = true;
+  override readonly isTableHeldByReads = true;
+  override readonly hasSnapshotReads = true;
+  override readonly isKeyHeldByRefusal = true;
+  override readonly isKeyHeldByMiss = true;
 
   quote(name: string): string {
     return `\`${name}\``;
@@ -288,6 +288,10 @@ class MysqlDialect extends SqlDialect {
 
   locked(columns: string, table: string, where: string): string {
     return `SELECT ${columns} FROM ${table} d WHERE ${where} FOR UPDATE`;
+  }
+
+  override lockedShared(columns: string, table: string, where: string): string {
+    return `SELECT ${columns} FROM ${table} d WHERE ${where} FOR SHARE`;
   }
 
   override claimable(p: SqlClaimParts): string {
@@ -344,10 +348,16 @@ class MysqlDialect extends SqlDialect {
     return `${expression} ${direction === 'asc' ? 'ASC' : 'DESC'}`;
   }
 
+  /** A table made before 2026-12-24 has its key in `utf8mb4_bin`, which ignores spaces at the end. */
+  override exactKey(column: string, placeholder: string): string {
+    return `CHAR_LENGTH(${column}) = CHAR_LENGTH(${placeholder})`;
+  }
+
+  /** The key compares by code point and, unlike in `utf8mb4_bin`, with the spaces at its end. */
   createTable(table: string): readonly string[] {
     return [
       `CREATE TABLE IF NOT EXISTS ${table} (` +
-        '`key` VARCHAR(250) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, ' +
+        '`key` VARCHAR(250) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL, ' +
         '`value` JSON NOT NULL, `cas` CHAR(36) NOT NULL, PRIMARY KEY (`key`))',
     ];
   }
@@ -500,33 +510,5 @@ export class MysqlRecordStore extends SqlRecordStore<SqlMysql> {
     options: Readonly<Partial<SqlRecordStoreOptions<SqlMysql>>>,
   ) {
     super('mysql', name, options, SqlMysql);
-  }
-
-  /** Runs the work on one connection of the pool in a transaction, rolled back when it throws. */
-  async inTransaction<T>(work: (session: SqlSession) => Promise<T>): Promise<T> {
-    const pool: MysqlPool = this.native.native;
-    const connection = await pool.getConnection();
-    return this.stepTransaction(
-      {
-        run: async (sql, params) => {
-          const [result] = await connection.query(sql, [...params]);
-          return Array.isArray(result)
-            ? { rows: result as Record<string, unknown>[], affected: 0 }
-            : { rows: [], affected: result.affectedRows };
-        },
-        begin: () => connection.beginTransaction(),
-        commit: () => connection.commit(),
-        rollback: () => connection.rollback(),
-        // A connection that cannot roll back is closed, never given back to the pool.
-        release: (isBroken) => {
-          if (isBroken) {
-            connection.destroy();
-          } else {
-            connection.release();
-          }
-        },
-      },
-      work,
-    );
   }
 }

@@ -1,6 +1,7 @@
 import { container, DeveloperError, Token, type ErrorParams } from '@leyyo/core';
 import type { RecordConnectionScope } from './record-connection-scope.ts';
 import { RecordStore } from './store.ts';
+import { StoreUnavailableError } from './errors/store-unavailable.error.ts';
 
 /** The scopes every adapter runs today. */
 const PROCESS_SCOPE: readonly RecordConnectionScope[] = Object.freeze(['process']);
@@ -12,8 +13,8 @@ const PROCESS_SCOPE: readonly RecordConnectionScope[] = Object.freeze(['process'
 export interface PooledConnection {
   /** Whether it is open. */
   readonly isConnected: boolean;
-  /** Opens it. */
-  connect(): Promise<void>;
+  /** Opens it; `signal` aborts the open, for a connection that takes one. */
+  connect(signal?: AbortSignal): Promise<void>;
   /** Answers when the server does. */
   ping(): Promise<void>;
   /**
@@ -104,20 +105,51 @@ export abstract class PooledRecordStore<N extends PooledConnection> extends Reco
 
   /**
    * Opens the connection when it is not open.
+   * @param signal ends the wait at once, also for a connection that takes no signal; what that one
+   * opens later stays with its own host.
    * @throws {DeveloperError} The `not-found` error of the pool,
    * `leyyo.record.store.wrong-connection` and `leyyo.record.store.unsupported-scope`.
    * @throws {StoreUnavailableError} When it cannot be reached.
    */
-  async connect(): Promise<void> {
+  async connect(signal?: AbortSignal): Promise<void> {
     if (this.isConnected) {
       return;
     }
     const connection = this.connection;
     this._checkScope(connection);
     if (!connection.isConnected) {
-      await this.mapped({ op: 'connect' }, () => connection.connect());
+      await this._openWithin(connection, signal);
     }
     this._resolved = connection;
+  }
+
+  private async _openWithin(connection: N, signal: AbortSignal | undefined): Promise<void> {
+    const open = (): Promise<void> =>
+      this.mapped({ op: 'connect' }, () => connection.connect(signal));
+    if (signal === undefined) {
+      return open();
+    }
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      aborted.reject(
+        new StoreUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+          reason: 'aborted',
+        }),
+      );
+    };
+    if (signal.aborted) {
+      onAbort();
+      return aborted.promise;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await Promise.race([open(), aborted.promise]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /** Lets the connection go; it stays open for its other users and closes with its own host. */
@@ -150,6 +182,23 @@ export abstract class PooledRecordStore<N extends PooledConnection> extends Reco
    */
   protected get connection(): N {
     return this._resolved ?? this._resolve();
+  }
+
+  /**
+   * The connection once connected, else the one given to the setup when it is there now: `undefined`
+   * for a name nobody attached yet, a token without a provider or a connection of another class
+   * (`connect` says which). It opens nothing, so it may not be open: for what a store asks before its
+   * first operation connected it (an open transaction of the call).
+   */
+  protected get known(): N | undefined {
+    if (this._resolved !== undefined) {
+      return this._resolved;
+    }
+    try {
+      return this.connection;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

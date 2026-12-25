@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13 (2026-12-25)
+
+record: transactions, locks, counters and queued writes hold in every driver
+
 ## 0.1.12 (2026-12-24)
 
 a store can say that its indexes may be made at once (hasConcurrentIndexes, DynamoDB); the SQL drivers ask for the record-sql they use (common-2070)

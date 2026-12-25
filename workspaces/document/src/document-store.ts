@@ -29,7 +29,7 @@ import {
   type StorePatch,
   type StoreQuery,
   type StoreRecord,
-  type StoreTransaction,
+  type StoreTransactionWrites,
   type StoreValue,
   type StoreWhere,
   type StoreWriteOptions,
@@ -130,7 +130,7 @@ export abstract class DocumentRecordStore<
    * error of a store, e.g. a `TypeError`) comes out as it was thrown, also when the document store
    * wrapped it.
    */
-  protected async runTransaction<T>(work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
+  protected async runTransaction<T>(work: (tx: StoreTransactionWrites) => Promise<T>): Promise<T> {
     let own: { readonly error: unknown } | undefined;
     try {
       return await this.mapped({ op: 'transaction' }, () =>
@@ -197,7 +197,7 @@ class DocumentErrors {
 const documentErrors = new DocumentErrors();
 
 /** A transaction of the document store, taking the collections of the record store. */
-class DocumentStoreTransaction implements StoreTransaction {
+class DocumentStoreTransaction implements StoreTransactionWrites {
   private readonly _tx: DocumentTransaction;
 
   constructor(tx: DocumentTransaction) {

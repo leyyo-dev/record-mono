@@ -68,4 +68,5 @@ export {
   type StoreCapabilities,
   type StoreRecordCapabilities,
   type StoreTransaction,
+  type StoreTransactionWrites,
 } from './store.ts';

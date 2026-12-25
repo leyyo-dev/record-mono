@@ -14,7 +14,6 @@ import {
   SqlRecordStoreSetup,
   type SqlRecordStoreOptions,
   type SqlSelectNode,
-  type SqlSession,
   sqlText,
 } from '@leyyo/record-sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
@@ -360,6 +359,7 @@ class MssqlBuilder extends SqlBuilder {
  * an index on a computed column counts every NULL, and a filtered index cannot name one.
  */
 class MssqlDialect extends SqlDialect {
+  override readonly isKeyHeldByRefusal = true;
   override readonly isTrue = '1 = 1';
   override readonly isFalse = '1 = 0';
   readonly hasUniqueIndexes = false;
@@ -432,6 +432,11 @@ class MssqlDialect extends SqlDialect {
    */
   override createSchema(schema: string): readonly string[] {
     return [`IF SCHEMA_ID(N'${schema}') IS NULL EXEC(N'CREATE SCHEMA ${this.quote(schema)}')`];
+  }
+
+  /** `=` ignores spaces at the end under every collation, and so does the primary key. */
+  override exactKey(column: string, placeholder: string): string {
+    return `DATALENGTH(${column}) = DATALENGTH(${placeholder})`;
   }
 
   createTable(table: string, name: string): readonly string[] {
@@ -573,39 +578,5 @@ export class MssqlRecordStore extends SqlRecordStore<SqlMssql> {
     options: Readonly<Partial<SqlRecordStoreOptions<SqlMssql>>>,
   ) {
     super('mssql', name, options, SqlMssql);
-  }
-
-  /** Runs the work in an mssql transaction, rolled back when it throws. */
-  async inTransaction<T>(work: (session: SqlSession) => Promise<T>): Promise<T> {
-    // Loaded already: the pool of SqlMssql is open, so this import only hands over mssql.
-    const { mssql } = await import('@leyyo/sql-mssql/sdk');
-    const transaction = new mssql.Transaction(this.native.native);
-    return this.stepTransaction(
-      {
-        run: async (sql, params) => {
-          const request = new mssql.Request(transaction);
-          params.forEach((value, i) => {
-            request.input(`p${String(i)}`, value);
-          });
-          const result = await request.query(sql);
-          const [rows] = result.recordsets as unknown as Record<string, unknown>[][];
-          return rows === undefined
-            ? { rows: [], affected: result.rowsAffected.reduce((a, b) => a + b, 0) }
-            : { rows, affected: 0 };
-        },
-        begin: async () => {
-          await transaction.begin();
-        },
-        commit: async () => {
-          await transaction.commit();
-        },
-        rollback: async () => {
-          await transaction.rollback();
-        },
-        // The transaction holds its connection of the pool only while it runs.
-        release: () => undefined,
-      },
-      work,
-    );
   }
 }

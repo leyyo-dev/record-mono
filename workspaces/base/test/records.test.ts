@@ -7,6 +7,7 @@ import { DocumentMemory } from '@leyyo/document/testing';
 import {
   recordStores,
   StoreAbortedError,
+  StoreExistsError,
   type StoreDurability,
   type StoreRecordCapabilities,
 } from '@leyyo/record';
@@ -175,6 +176,43 @@ describe('definitions', () => {
     inserts.mockImplementation(() => Promise.reject(deadlock()));
     await assert.rejects(records.insertIfAbsent('b', { n: 1 }), StoreAbortedError);
     assert.equal(inserts.mock.calls.length, 6);
+  });
+
+  test('[record-t108] insertMany in a transaction runs again after a deadlock or a key another writer took meanwhile, and ends as a RecordConflictError', async () => {
+    await open();
+    const records = RecordCollection.define<{ n: number }>({ namespace: 'locked', name: 'many' });
+    const store = records.collection.store;
+    const own = { connection: 'main', driver: 'memory', collection: 'many' };
+    const transaction = store.transaction.bind(store);
+    const runs = vi
+      .spyOn(store, 'transaction')
+      .mockImplementationOnce(() => Promise.reject(new StoreAbortedError(own)))
+      .mockImplementationOnce(() => Promise.reject(new StoreExistsError({ ...own, key: 'a' })))
+      .mockImplementation(transaction);
+    const out = await records.insertMany([{ key: 'a', value: { n: 1 } }]);
+    assert.deepEqual(
+      out.map((i) => i.isInserted),
+      [true],
+    );
+    assert.equal(runs.mock.calls.length, 3);
+    // A taken value of a unique index stays taken: it comes out at once.
+    const taken = new StoreExistsError({ ...own, key: 'b', index: 'ix_many_n' });
+    runs.mockImplementation(() => Promise.reject(taken));
+    await assert.rejects(records.insertMany([{ key: 'b', value: { n: 1 } }]), StoreExistsError);
+    assert.equal(runs.mock.calls.length, 4);
+    // Races lost to the end: the documented class, the database's abort as its cause.
+    runs.mockImplementation(() => Promise.reject(new StoreAbortedError(own)));
+    await assert.rejects(
+      records.insertMany([{ key: 'b', value: { n: 1 } }]),
+      (e: unknown) => e instanceof RecordConflictError && e.$causes[0] instanceof StoreAbortedError,
+    );
+    assert.equal(runs.mock.calls.length, 14);
+    // The caller's own transaction still runs once.
+    await assert.rejects(
+      records.transaction(() => Promise.resolve()),
+      StoreAbortedError,
+    );
+    assert.equal(runs.mock.calls.length, 15);
   });
 
   test('[entity-t702] names are snake_case and fit 63 characters with the prefix, else a developer error at definition', () => {
@@ -350,6 +388,59 @@ describe('definitions', () => {
     at = 6_000_000;
     assert.equal(await exact.now(), 6_000_000);
     assert.equal(reads, 3);
+  });
+
+  test("[record-t117] a step of the pod's wall clock moves neither `now` nor a TTL; the store's clock is read again", async () => {
+    let at = 1_000_000;
+    let reads = 0;
+    await open(
+      MemoryRecordStore.create().clock(() => {
+        reads++;
+        return at;
+      }),
+    );
+    const records = RecordCollection.define<{ expiresAt: number }>({
+      namespace: 'clock',
+      name: 'stepped',
+      ttl: 'expiresAt',
+    });
+    await records.now();
+    await records.insertIfAbsent('a', { expiresAt: at + 30_000 });
+    const wallNow = Date.now.bind(Date);
+    let stepMs = 60_000;
+    const wall = vi.spyOn(Date, 'now').mockImplementation(() => wallNow() + stepMs);
+    try {
+      // Forward: the record has 30 s left by the store's clock.
+      assert.notEqual(await records.get('a'), undefined);
+      assert.equal(reads, 2);
+      // Back: the TTL passed by the store's clock.
+      stepMs = -60_000;
+      at += 31_000;
+      assert.equal(await records.get('a'), undefined);
+      assert.equal(reads, 3);
+    } finally {
+      wall.mockRestore();
+    }
+  });
+
+  test('[record-t118] insertMany answers in the order of its entries, and the first of two entries of one key is the one written', async () => {
+    await open(MemoryRecordStore.create());
+    const records = RecordCollection.define<{ n: number }>({ namespace: 'many', name: 'order' });
+    const done = await records.insertMany([
+      { key: 'c', value: { n: 1 } },
+      { key: 'a', value: { n: 2 } },
+      { key: 'c', value: { n: 3 } },
+      { key: 'b', value: { n: 4 } },
+    ]);
+    assert.deepEqual(
+      done.map((d) => [d.isInserted, d.value.n]),
+      [
+        [true, 1],
+        [true, 2],
+        [false, 1],
+        [true, 4],
+      ],
+    );
   });
 
   test('[entity-t708] the adapters say how they give each capability', () => {

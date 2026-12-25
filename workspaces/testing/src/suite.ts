@@ -41,6 +41,12 @@ export interface RecordStoreSuiteTarget {
    * for each other, and the database stops one of them. The suite then provokes that deadlock.
    */
   readonly isLocking?: boolean;
+  /**
+   * Whether the key column ignores spaces at the end of a key (SQL Server, a MySQL table made
+   * before 2026-12-24): a key that differs only by them is refused as taken. Reads and writes
+   * tell the two keys apart on every store.
+   */
+  readonly hasPaddedKeys?: boolean;
 }
 
 /** Opens the store and gives an empty collection whose name is unique per call. */
@@ -161,6 +167,28 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       await col.remove('k3');
       assert.equal(await col.exists('k3'), false);
       await assert.rejects(col.remove('k3'), StoreMissingError);
+    });
+
+    test(`[record-t106] a key with a space at its end is another key: it reads, replaces and removes no record of the key without it`, async () => {
+      await col.insert('space:a', { n: 1 });
+      assert.equal(await col.get('space:a '), undefined);
+      assert.equal(await col.exists('space:a '), false);
+      assert.deepEqual(await col.getMany(['space:a ']), [undefined]);
+      await assert.rejects(col.replace('space:a ', { n: 2 }), StoreMissingError);
+      await assert.rejects(col.remove('space:a '), StoreMissingError);
+      assert.deepEqual((await col.get('space:a'))?.value, { n: 1 });
+      if (target?.hasPaddedKeys === true) {
+        await assert.rejects(col.insert('space:a ', { n: 2 }), StoreExistsError);
+      } else {
+        await col.insert('space:a ', { n: 2 });
+        assert.deepEqual((await col.get('space:a '))?.value, { n: 2 });
+        await col.remove('space:a ');
+      }
+      await col.remove('space:a');
+      await col.insert('space:b ', { n: 3 });
+      assert.equal(await col.get('space:b'), undefined);
+      await assert.rejects(col.remove('space:b'), StoreMissingError);
+      await col.remove('space:b ');
     });
 
     test(`[entity-t90] counts up a counter from its start`, async () => {
@@ -940,6 +968,40 @@ export function recordStoreSuite(_file: number, create: RecordStoreSuiteFactory)
       assert.equal(await col.exists('t4'), false);
       assert.equal(await col.exists('o1'), false);
       assert.equal(await col.exists('o2'), true);
+    });
+
+    test(`[record-t127] afterCommit runs in order once the writes are kept, never after a rollback, and a throw of it fails nothing`, async (ctx) => {
+      if (!col.store.capabilities.hasTransactions) {
+        ctx.skip();
+      }
+      const seen: string[] = [];
+      const written = await col.store.transaction(async (tx) => {
+        await tx.insert(col, 'after-1', { n: 1 });
+        tx.afterCommit(() => seen.push('first'));
+        tx.afterCommit(() => {
+          throw new TypeError('the work after the commit failed');
+        });
+        tx.afterCommit(() => seen.push('last'));
+        seen.push('work');
+        return 'written';
+      });
+      assert.equal(written, 'written');
+      // The work itself may have run more than once.
+      assert.deepEqual(seen.slice(-3), ['work', 'first', 'last']);
+      assert.equal(seen.filter((s) => s === 'first').length, 1);
+      const undo = new TypeError('undo');
+      const error: unknown = await col.store
+        .transaction((tx) => {
+          tx.afterCommit(() => seen.push('undone'));
+          return Promise.reject(undo);
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      assert.equal(error, undo);
+      col.store.afterCommit(() => seen.push('alone'));
+      assert.ok(!seen.includes('undone') && seen.at(-1) === 'alone');
     });
 
     test(`[entity-t110] an error of the work's own comes out as it was thrown, never as a store error`, async (ctx) => {

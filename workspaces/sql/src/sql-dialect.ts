@@ -93,6 +93,15 @@ export abstract class SqlDialect {
   abstract locked(columns: string, table: string, where: string): string;
 
   /**
+   * As `locked`, for a read after a write that met the row and changed nothing: others may hold it
+   * the same way. `locked` by default; a database whose refused insert leaves a shared lock on the
+   * row (MySQL) shares this one too, else each of two such transactions waits for the other.
+   */
+  lockedShared(columns: string, table: string, where: string): string {
+    return this.locked(columns, table, where);
+  }
+
+  /**
    * Whether the dialect has `claimable`: the database locks rows and skips those locked by others
    * (`FOR UPDATE SKIP LOCKED`, `READPAST`) together with a row limit.
    */
@@ -153,6 +162,26 @@ export abstract class SqlDialect {
   /** A sort key: missing first in `asc`, last in `desc`. */
   abstract order(expression: string, direction: 'asc' | 'desc'): string;
 
+  /**
+   * A condition, beside `key = ?`, that is true only for the very key, for a database whose `=`
+   * may ignore spaces at the end (SQL Server; a MySQL column of a `PAD SPACE` collation); it
+   * takes the key as its one parameter. `undefined`, the default, where `=` is exact.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the default reads nothing; dialects override it
+  exactKey(_column: string, _placeholder: string): string | undefined {
+    return undefined;
+  }
+
+  /**
+   * What the `INSERT` of a record ends with, so one whose key is taken inserts no row instead of
+   * failing: for a database where a failed statement ends the transaction around it (PostgreSQL),
+   * so work that finds the key taken goes on in it. `undefined`, the default, where only the
+   * statement is undone. A taken value of a unique index fails either way.
+   */
+  onTakenKey(): string | undefined {
+    return undefined;
+  }
+
   /** The statements that create the table of a collection unless it exists. */
   abstract createTable(table: string, name: string): readonly string[];
 
@@ -194,6 +223,31 @@ export abstract class SqlDialect {
   isCurrentIndex(_index: StoreIndex, _detail: unknown): boolean {
     return true;
   }
+
+  /**
+   * Whether a transaction that only read a table keeps others from making an index on it until it
+   * ends (MySQL's metadata lock); false by default: only its writes do.
+   */
+  readonly isTableHeldByReads: boolean = false;
+
+  /**
+   * Whether the plain reads of a transaction show the state of its first read while its writes meet
+   * the rows of now (MySQL's default, `REPEATABLE READ`); false by default: a plain read shows what
+   * is committed, or the database stops the write as a serialization failure.
+   */
+  readonly hasSnapshotReads: boolean = false;
+
+  /**
+   * Whether a transaction holds a key until its end after an insert the key was taken for, and
+   * after a locked read that found nothing (MySQL, SQL Server); false by default.
+   */
+  readonly isKeyHeldByRefusal: boolean = false;
+
+  /**
+   * Whether a transaction holds the row of a write that changed nothing, its CAS being another one
+   * (MySQL); false by default.
+   */
+  readonly isKeyHeldByMiss: boolean = false;
 
   /**
    * Whether the error of an index statement says the index exists already, for databases without

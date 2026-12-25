@@ -88,7 +88,8 @@ class StoreMatcherImpl implements StoreMatcher {
       let source: unknown = value;
       let target = out;
       for (const [i, segment] of segments.entries()) {
-        if (!isObject(source) || !(segment in source)) {
+        // Own fields only: `__proto__` would write into the prototype every object shares.
+        if (!isObject(source) || !Object.hasOwn(source, segment) || segment === '__proto__') {
           break;
         }
         const next = source[segment];

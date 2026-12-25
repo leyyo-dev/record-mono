@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-sqlite",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Record stores of @leyyo/record on SQLite, over @leyyo/sql-sqlite (node:sqlite): a (key, value JSON text, cas) table per collection, for tutorials, tests and small services",
   "keywords": [
     "leyyo",
@@ -58,9 +58,9 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/record": "^0.1.0",
+    "@leyyo/record": "^0.1.27",
     "@leyyo/record-sql": "^0.1.8",
-    "@leyyo/sql": "^2.0.37",
+    "@leyyo/sql": "^2.0.58",
     "@leyyo/sql-sqlite": "^2.0.31"
   },
   "devDependencies": {
@@ -70,7 +70,7 @@
     "@leyyo/record-testing": "*",
     "@leyyo/http": "^2.0.0",
     "@leyyo/server": "^2.0.78",
-    "@leyyo/sql": "^2.0.37",
+    "@leyyo/sql": "^2.0.58",
     "@leyyo/sql-sqlite": "^2.0.31",
     "@leyyo/test": "^2.0.0",
     "vitest": "^5.0.5"

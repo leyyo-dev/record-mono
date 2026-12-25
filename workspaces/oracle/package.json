@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-oracle",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Record stores of @leyyo/record on Oracle Database 21c and later, over @leyyo/sql-oracle: a (key, value json, cas) table per collection on the native JSON type",
   "keywords": [
     "leyyo",
@@ -58,9 +58,9 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/record": "^0.1.0",
+    "@leyyo/record": "^0.1.27",
     "@leyyo/record-sql": "^0.1.8",
-    "@leyyo/sql": "^2.0.0",
+    "@leyyo/sql": "^2.0.58",
     "@leyyo/sql-oracle": "^2.0.16"
   },
   "devDependencies": {
@@ -70,7 +70,7 @@
     "@leyyo/record-testing": "*",
     "@leyyo/http": "^2.0.0",
     "@leyyo/server": "^2.0.78",
-    "@leyyo/sql": "^2.0.0",
+    "@leyyo/sql": "^2.0.58",
     "@leyyo/sql-oracle": "^2.0.16",
     "@leyyo/test": "^2.0.0",
     "vitest": "^5.0.5"

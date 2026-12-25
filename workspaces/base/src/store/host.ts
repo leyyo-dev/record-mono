@@ -83,7 +83,7 @@ export class RecordStoreHost {
     return {
       area: 'record-store',
       name: store.name,
-      open: () => store.connect(),
+      open: (signal) => store.connect(signal),
       probe: () => connections.probe(store),
       unavailable: () =>
         new StoreUnavailableError({ connection: store.name, driver: store.tech, op: 'down' }),

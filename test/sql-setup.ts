@@ -108,6 +108,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       const calls: string[] = [];
       const database = {
         isConnected: false,
+        activeTransaction: () => undefined,
         connectionScope: 'process',
         connect(): Promise<void> {
           calls.push('connect');
@@ -143,6 +144,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       const bound: unknown[][] = [];
       const database = {
         isConnected: true,
+        activeTransaction: () => undefined,
         connectionScope: 'process',
         connect: (): Promise<void> => Promise.resolve(),
         // What SQLite registers its functions on.
@@ -238,6 +240,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       let failures: unknown[] = [];
       const database = {
         isConnected: true,
+        activeTransaction: () => undefined,
         connectionScope: 'process',
         connect: (): Promise<void> => Promise.resolve(),
         native: { function: (): void => undefined },
@@ -327,6 +330,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       let failures: unknown[] = [];
       const database = {
         isConnected: true,
+        activeTransaction: () => undefined,
         connectionScope: 'process',
         connect: (): Promise<void> => Promise.resolve(),
         native: { function: (): void => undefined },
@@ -381,6 +385,7 @@ export function sqlSetupSuite(target: SqlSetupTarget): void {
       let failures: unknown[] = [];
       const database = {
         isConnected: true,
+        activeTransaction: () => undefined,
         connectionScope: 'process',
         connect: (): Promise<void> => Promise.resolve(),
         native: { function: (): void => undefined },

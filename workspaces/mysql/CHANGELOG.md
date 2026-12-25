@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-25)
+
+record: transactions, locks, counters and queued writes hold in every driver
+
 ## 0.1.14 (2026-12-24)
 
 mysql: measured the sort buffer and concurrent claimers on big records

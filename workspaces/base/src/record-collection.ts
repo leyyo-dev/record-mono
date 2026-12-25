@@ -72,6 +72,18 @@ export interface RecordCollectionOptions {
    * lost (locks, idempotency keys, rate counters, sessions).
    */
   readonly durability?: StoreDurability;
+  /**
+   * Whether the reads and writes of the collection join an open transaction of the store's
+   * database (`@Transactional`, `transaction(...)` of `@leyyo/sql`), so they are kept or undone
+   * with it; `true` by default, for records that belong to the caller's data (a job to run, an
+   * event to send). `false` for records other processes must see at once and a rollback must not
+   * undo: locks and leases, idempotency and message ids, sessions, claims, counts of attempts.
+   * They then run outside it, on connections of their own (`RecordStore.outsideTransaction`; on
+   * SQLite, with its one connection, they stay in it), so the pool needs more connections than
+   * transactions open at once: with none to spare they fail (`leyyo.record.sql.pool-too-small`). `join(tx)` joins the `tx` it is given
+   * either way.
+   */
+  readonly shouldJoinTransaction?: boolean;
 }
 
 /** A record to insert with `insertMany`. */
@@ -234,14 +246,19 @@ const KEBAB = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const PREFIX = /^([a-z][a-z0-9_]*_)?$/;
 const DEFAULT_PREFIX = 'leyyo_';
 const DEFAULT_CLOCK_REFRESH_MS = 10_000;
+/**
+ * How far the wall clock may move from the monotonic one before the store's clock is read again:
+ * more is a step of the clock or a suspended machine.
+ */
+const CLOCK_STEP_MS = 500;
 const INSERT_TRIES = 3;
 /** How often a write the database stopped as a deadlock runs, and `ensure` in all. */
 const RACE_TRIES = 3;
-/** How often `modify` reads and writes again after another writer won the race. */
+/** How often `modify` and the transaction of `insertMany` run while other writers win the race. */
 const MODIFY_TRIES = 10;
 
 /**
- * The waits between the tries of `modify`: 5 ms doubled up to 200 ms, fully jittered, so writers
+ * The waits between the tries of `modify` and `insertMany`: 5 ms doubled up to 200 ms, fully jittered, so writers
  * that lost a race together do not run into each other again at once (seen on MySQL with five
  * writers on one key, entity-t802, 2026-12-16).
  */
@@ -251,6 +268,13 @@ const MODIFY_RETRY = {
   maxDelayMs: 200,
   jitter: 'full',
 } as const;
+
+/** The store's clock as read once, with both clocks of the process halfway through the call. */
+interface ClockReading {
+  readonly storeMs: number;
+  readonly wallMs: number;
+  readonly monotonicMs: number;
+}
 
 /**
  * A collection of system records (jobs, deliveries, leases, idempotency keys) on a record store,
@@ -276,8 +300,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   private readonly _indexes: readonly RecordIndex[];
   private readonly _indexed: ReadonlySet<string>;
   private _collection: StoreCollection | undefined;
-  private _offsetMs = 0;
-  private _clockReadAt: number | undefined;
+  private _clock: ClockReading | undefined;
 
   /**
    * Defines a record collection and adds it to the schema step of its namespace and record store,
@@ -441,7 +464,8 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * every connect. Pods that start together race for the same objects. The SQL stores settle that
    * race per statement themselves; for every other store a failed run goes again, up to 3 times in
    * all: the next finds what the other pod made. A failure that stays (a missing
-   * permission) is thrown by the last try, a `DeveloperError` at once.
+   * permission) is thrown by the last try, a `DeveloperError` at once. Never in an open
+   * transaction of the call.
    */
   async ensure(): Promise<void> {
     for (let attempt = 1; ; attempt++) {
@@ -505,38 +529,50 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
 
   /** The record of the key, or `undefined` (also when it expired). */
   async get(key: string): Promise<SystemRecord<T> | undefined> {
-    const found = await this._ready().get(key);
-    if (found === undefined || (await this._isExpired(found.value))) {
-      return undefined;
-    }
-    return this._record(found);
+    return this._placed(async () => {
+      const found = await this._ready().get(key);
+      if (found === undefined || (await this._isExpired(found.value))) {
+        return undefined;
+      }
+      return this._record(found);
+    });
   }
 
   /**
    * Inserts the record unless one of the key is there: `isInserted` and the new record, or the one
    * that was there. An expired record there is removed first, under its revision. Two inserts of
    * one key at once that the database stops as a deadlock (MySQL) read again, as a taken key does.
+   * Inside an open transaction the store joined, a deadlock ended that one: it comes out as the
+   * database's error (`SqlDeadlockError`), and only the whole transaction may run again. The same
+   * holds for every write of the collection.
    * @throws {StoreExistsError} When a unique index of the value is taken by another record.
    */
   async insertIfAbsent(key: string, value: T): Promise<RecordInsert<T>> {
+    return this._placed(() => this._insertIfAbsent(key, value));
+  }
+
+  private async _insertIfAbsent(key: string, value: T): Promise<RecordInsert<T>> {
     const collection = this._ready();
+    const check = collection.store.transactionCheck();
     for (let attempt = 1; ; attempt++) {
+      check();
       try {
         const cas = await collection.insert(key, value);
         return { isInserted: true, record: { key, value, revision: cas ?? '' } };
       } catch (e) {
-        const isTaken = e instanceof StoreExistsError && e.params['index'] === undefined;
-        if (!(isTaken || this._isRace(e)) || attempt >= INSERT_TRIES) {
+        if (!(this._isTakenKey(e) || this._isRace(e)) || attempt >= INSERT_TRIES) {
           throw e;
         }
       }
-      const found = await collection.get(key);
+      // The insert met the row of now, which a plain read in an open transaction may not show.
+      const found = await collection.getCurrent(key);
       if (found === undefined) {
         continue;
       }
       if (!(await this._isExpired(found.value))) {
         return { isInserted: false, record: this._record(found) };
       }
+      check();
       await this._removeQuietly(collection, found);
     }
   }
@@ -548,7 +584,9 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    */
   async update(key: string, value: T, revision: string): Promise<SystemRecord<T>> {
     const collection = this._ready();
-    const cas = await this._conflicts(key, () => collection.replace(key, value, { cas: revision }));
+    const cas = await this._placed(() =>
+      this._conflicts(key, () => collection.replace(key, value, { cas: revision })),
+    );
     return { key, value, revision: cas ?? '' };
   }
 
@@ -559,8 +597,10 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    */
   async remove(key: string, revision?: string): Promise<void> {
     const collection = this._ready();
-    await this._conflicts(key, () =>
-      collection.remove(key, revision === undefined ? {} : { cas: revision }),
+    await this._placed(() =>
+      this._conflicts(key, () =>
+        collection.remove(key, revision === undefined ? {} : { cas: revision }),
+      ),
     );
   }
 
@@ -581,7 +621,8 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * it reads again and calls `change` again, so `change` is a pure function of the value it gets.
    * Counters, sets and other read-change-write steps go through it:
    * `modify(key, (v) => ({ count: (v?.count ?? 0) + 1 }))`. Returns the record written, or
-   * `undefined` when nothing is there afterwards.
+   * `undefined` when nothing is there afterwards. Inside an open transaction the store joined, a
+   * second read sees what other writers committed meanwhile too (`StoreCollection.getCurrent`).
    * @throws {RecordConflictError} When other writers won 10 races in a row.
    * @throws {StoreExistsError} When a unique index of the value is taken by another record.
    */
@@ -594,9 +635,10 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
     key: string,
     change: (current: T | undefined) => T | undefined,
   ): Promise<SystemRecord<T> | undefined> {
+    const check = this._transactionCheck();
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this._modifyOnce(key, change);
+        return await this._modifyOnce(key, change, attempt > 1, check);
       } catch (e) {
         if (!(e instanceof RecordConflictError) || attempt >= MODIFY_TRIES) {
           throw e;
@@ -608,13 +650,24 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
 
   /**
    * One read and one write of `modify`; a write that lost its race is a `RecordConflictError`.
+   * After a lost race (`isAgain`) it reads the record as it is now (`getCurrent`), which in an open
+   * transaction may take a lock; not at first, since MySQL locks the gap of a missing key and two
+   * such locks end as a deadlock.
    */
   private async _modifyOnce(
     key: string,
     change: (current: T | undefined) => T | undefined,
+    isAgain: boolean,
+    check: () => void,
   ): Promise<SystemRecord<T> | undefined> {
-    const found = await this.get(key);
+    const found = await this._placed(async () => {
+      const read = await (isAgain ? this._ready().getCurrent(key) : this._ready().get(key));
+      return read === undefined || (await this._isExpired(read.value))
+        ? undefined
+        : this._record(read);
+    });
     const next = change(found?.value);
+    check();
     if (found === undefined) {
       if (next === undefined) {
         return undefined;
@@ -637,23 +690,91 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * areas that write many at once (outbox events, file chunks). On a store with transactions they
    * go in one, all or none; elsewhere one by one in order, so a failure leaves those before it.
    * A key given twice is inserted once. The results keep the order of the entries; they carry no
-   * revision, which a store with transactions knows only after the commit.
+   * revision, which a store with transactions knows only after the commit. A transaction that lost
+   * a race to another writer (a deadlock, a key taken meanwhile) wrote nothing and runs again, up
+   * to 10 times in all with the waits of `modify`. Inside an open transaction the store joined
+   * (`RecordStore.isInTransaction`) they are written once, as a part of it and still all or none, also
+   * when the caller catches the error (`RecordStore.savepoint`): a deadlock ended that
+   * transaction and is thrown, for its caller to run the whole of it again.
    * @throws {StoreExistsError} When a unique index of a value is taken by another record.
-   * @throws {RecordConflictError} When a race of the transaction is lost (it ran once).
+   * @throws {RecordConflictError} When other writers won 10 races in a row.
    */
   async insertMany(entries: readonly RecordEntry<T>[]): Promise<RecordTransactionInsert<T>[]> {
     if (entries.length === 0) {
       return [];
     }
-    if (this._ready().store.capabilities.hasTransactions) {
-      return this.transaction((view) => view.insertMany(entries));
-    }
+    return this._placed(() =>
+      this._ready().store.capabilities.hasTransactions
+        ? this._insertManyIn(entries)
+        : this._insertEach(entries),
+    );
+  }
+
+  /** `insertIfAbsent` of each record, in order. */
+  private async _insertEach(
+    entries: readonly RecordEntry<T>[],
+  ): Promise<RecordTransactionInsert<T>[]> {
+    const check = this._ready().store.transactionCheck();
     const out: RecordTransactionInsert<T>[] = [];
     for (const e of entries) {
-      const { isInserted, record } = await this.insertIfAbsent(e.key, e.value);
+      check();
+      const { isInserted, record } = await this._insertIfAbsent(e.key, e.value);
       out.push({ isInserted, value: record.value });
     }
     return out;
+  }
+
+  /** `insertMany` in the open transaction the store joined: undone as a whole when one fails. */
+  private _insertJoined(entries: readonly RecordEntry<T>[]): Promise<RecordTransactionInsert<T>[]> {
+    return entries.length === 1
+      ? this._insertEach(entries)
+      : this._ready().store.ownSavepoint(() => this._insertEach(entries));
+  }
+
+  /**
+   * `insertMany` in one transaction, run again after a lost race; one after the other in the open
+   * transaction the store joined, where nothing could be undone for a second run.
+   */
+  private async _insertManyIn(
+    entries: readonly RecordEntry<T>[],
+  ): Promise<RecordTransactionInsert<T>[]> {
+    // Every writer takes the keys in one order: two that take the same keys in another order would
+    // wait for each other, and PostgreSQL takes a second to see each such deadlock.
+    const order = [...entries.keys()].sort((a, b) => {
+      const [left = '', right = ''] = [entries[a]?.key, entries[b]?.key];
+      return left < right ? -1 : left > right ? 1 : a - b;
+    });
+    const sorted = order.flatMap((index) => entries[index] ?? []);
+    const isJoined = this._ready().store.isInTransaction;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const written = isJoined
+          ? await this._insertJoined(sorted)
+          : await this.transaction((view) => view.insertMany(sorted));
+        const out = [...written];
+        for (const [at, index] of order.entries()) {
+          const one = written[at];
+          if (one !== undefined) {
+            out[index] = one;
+          }
+        }
+        return out;
+      } catch (e) {
+        const isLost = this._isRace(e) || this._isTakenKey(e) || e instanceof RecordConflictError;
+        if (isJoined || !isLost) {
+          throw e;
+        }
+        if (attempt >= MODIFY_TRIES) {
+          throw e instanceof StoreAbortedError
+            ? RecordConflictError.from(e, {
+                key: e.params['key'] ?? entries[0]?.key,
+                collection: this.table,
+              })
+            : e;
+        }
+      }
+      await retryTool.wait(retryTool.delayOf(MODIFY_RETRY, attempt));
+    }
   }
 
   /**
@@ -733,7 +854,7 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
   async transaction<R>(work: (view: RecordTransactionView<T>) => Promise<R>): Promise<R> {
     const store = this._ready().store;
     try {
-      return await store.transaction((tx) => work(this.join(tx)));
+      return await this._placed(() => store.transaction((tx) => work(this.join(tx))));
     } catch (e) {
       if (e instanceof StoreChangedError || e instanceof StoreMissingError) {
         throw RecordConflictError.from(e, { key: e.params['key'], collection: this.table });
@@ -756,6 +877,10 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * `leyyo.record.store.invalid-after`.
    */
   async find(query: RecordQuery): Promise<SystemRecord<T>[]> {
+    return this._placed(() => this._find(query));
+  }
+
+  private async _find(query: RecordQuery): Promise<SystemRecord<T>[]> {
     this._limit(query.limit);
     this._offset(query.offset);
     const where = query.where ?? [];
@@ -780,8 +905,10 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    */
   async count(where: readonly StoreCondition[] = []): Promise<number> {
     this._onIndexes(where.map((c) => c.path));
-    const live = await this._live();
-    return this._ready().count([...where, ...live], { isConsistent: true });
+    return this._placed(async () => {
+      const live = await this._live();
+      return this._ready().count([...where, ...live], { isConsistent: true });
+    });
   }
 
   /**
@@ -792,6 +919,10 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * `leyyo.record.invalid-limit`, `leyyo.record.store.invalid-claim`.
    */
   async claimDue(options: RecordClaimOptions): Promise<SystemRecord<T>[]> {
+    return this._placed(() => this._claimDue(options));
+  }
+
+  private async _claimDue(options: RecordClaimOptions): Promise<SystemRecord<T>[]> {
     const paths = this.options.claims;
     if (paths === undefined) {
       throw new DeveloperError(
@@ -807,7 +938,9 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
     this._limit(options.limit);
     const where = options.where ?? [];
     this._onIndexes(where.map((c) => c.path));
+    const check = this._ready().store.transactionCheck();
     const now = options.now ?? (await this.now());
+    check();
     const live = this.options.ttl === undefined ? [] : this._liveAt(this.options.ttl, now);
     const found = await this._ready().claimDue({
       paths,
@@ -841,29 +974,56 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
     }
     this._onIndexes([ttl]);
     const collection = this._ready();
-    return collection.expire(ttl, options.now ?? (await this.now()));
+    return this._placed(async () => {
+      const check = collection.store.transactionCheck();
+      const now = options.now ?? (await this.now());
+      check();
+      return collection.expire(ttl, now);
+    });
   }
 
   /**
-   * The store's clock in milliseconds since the epoch, from the offset to the process clock read
-   * at most `clockRefreshMs` ago (the store's clock read halfway through the call).
+   * The store's clock in milliseconds since the epoch, read at most `clockRefreshMs` ago (halfway
+   * through the call) and counted on by the monotonic clock of the process, so a step of its wall
+   * clock moves no TTL or lease; such a step makes it read the store's clock again.
    */
   async now(): Promise<number> {
     const store = this._ready().store;
     const refreshMs = this.options.clockRefreshMs ?? DEFAULT_CLOCK_REFRESH_MS;
-    const before = Date.now();
-    if (
-      refreshMs > 0 &&
-      this._clockReadAt !== undefined &&
-      before - this._clockReadAt < refreshMs
-    ) {
-      return before + this._offsetMs;
+    const last = this._clock;
+    if (last !== undefined) {
+      const passedMs = performance.now() - last.monotonicMs;
+      const isStepped = Math.abs(Date.now() - last.wallMs - passedMs) > CLOCK_STEP_MS;
+      if (passedMs < refreshMs && !isStepped) {
+        return last.storeMs + Math.floor(passedMs);
+      }
     }
-    const at = await store.now();
-    const after = Date.now();
-    this._offsetMs = at - Math.round((before + after) / 2);
-    this._clockReadAt = after;
-    return at;
+    const sentAt = performance.now();
+    const storeMs = await store.now();
+    const halfMs = (performance.now() - sentAt) / 2;
+    this._clock = {
+      storeMs,
+      wallMs: Date.now() - halfMs,
+      monotonicMs: sentAt + halfMs,
+    };
+    return storeMs;
+  }
+
+  /**
+   * Runs a read or a write where the collection keeps its records: in the open transaction of the
+   * call, or outside it for `shouldJoinTransaction: false`.
+   */
+  private _placed<R>(work: () => Promise<R>): Promise<R> {
+    return this.options.shouldJoinTransaction === false
+      ? this._ready().store.outsideTransaction(work)
+      : work();
+  }
+
+  /** `RecordStore.transactionCheck` of the call; nothing for a collection that joins no transaction. */
+  private _transactionCheck(): () => void {
+    return this.options.shouldJoinTransaction === false
+      ? () => undefined
+      : this._ready().store.transactionCheck();
   }
 
   private get _label(): string {
@@ -1036,7 +1196,9 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    * revision is a `RecordConflictError`.
    */
   private async _conflicts<R>(key: string, call: () => Promise<R>): Promise<R> {
+    const check = this._ready().store.transactionCheck();
     for (let attempt = 1; ; attempt++) {
+      check();
       try {
         return await call();
       } catch (e) {
@@ -1057,6 +1219,11 @@ export class RecordCollection<T extends StoreValue = StoreValue> {
    */
   private _isRace(e: unknown): boolean {
     return e instanceof StoreAbortedError;
+  }
+
+  /** Whether the insert failed on its key, not on a unique index of its value. */
+  private _isTakenKey(e: unknown): boolean {
+    return e instanceof StoreExistsError && e.params['index'] === undefined;
   }
 
   private _offset(offset: number | undefined): void {

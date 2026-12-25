@@ -258,6 +258,7 @@ export function recordCollectionSuite(create: RecordCollectionSuiteFactory): voi
         insert: () => Promise.resolve(),
         replace: () => Promise.resolve(),
         remove: () => Promise.resolve(),
+        afterCommit: () => undefined,
       };
       const error = testTool.codeOf(() => {
         records.join(made);

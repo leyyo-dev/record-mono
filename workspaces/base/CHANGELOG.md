@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.27 (2026-12-25)
+
+record: transactions, locks, counters and queued writes hold in every driver
+
 ## 0.1.25 (2026-12-24)
 
 ensureCollection takes the indexes made next, for a store that makes them with the collection (record-t103)

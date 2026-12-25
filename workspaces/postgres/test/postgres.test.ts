@@ -17,6 +17,7 @@ import {
 } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { vitestKit } from '@leyyo/test/vitest';
+import { sqlJoinedSuite } from '../../../test/sql-joined.ts';
 import { sqlPlanSuite } from '../../../test/sql-plan.ts';
 import { sqlRaceSuite } from '../../../test/sql-race.ts';
 import { sqlSetupSuite } from '../../../test/sql-setup.ts';
@@ -147,6 +148,35 @@ describe.skipIf(!isSet)('postgres races', () => {
         },
       };
     },
+  });
+});
+
+describe.skipIf(!isSet)('postgres transactions', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/record-postgres',
+    target: 'PostgreSQL 16 (postgres:16-alpine)',
+    kind: 'container',
+  });
+  sqlJoinedSuite(SqlPostgres, async (name, acquireTimeoutMs) => {
+    const database = SqlPostgres.create('joined-db')
+      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .attach();
+    await database.connect();
+    await database.execute(`CREATE SCHEMA ${name}`);
+    const store = PostgresRecordStore.create('joined').database(database).schema(name).attach();
+    await store.connect();
+    const collection = store.collection('items');
+    await collection.ensureCollection();
+    return {
+      database,
+      collection,
+      dispose: async () => {
+        await database.execute(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
+        await database.close();
+        recordStores.$testReset();
+        sqls.$testReset();
+      },
+    };
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-dynamodb",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Record stores of @leyyo/record on DynamoDB, over @leyyo/document-dynamodb",
   "keywords": [
     "leyyo",
@@ -59,7 +59,7 @@
     "@leyyo/core": "^2.0.168",
     "@leyyo/document": "^2.0.48",
     "@leyyo/document-dynamodb": "^2.0.28",
-    "@leyyo/record": "^0.1.0",
+    "@leyyo/record": "^0.1.27",
     "@leyyo/record-document": "^0.1.0"
   },
   "devDependencies": {

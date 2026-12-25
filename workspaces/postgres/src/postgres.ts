@@ -8,19 +8,9 @@ import {
   SqlRecordStoreSetup,
   type SqlRecordStoreOptions,
   type SqlSelectNode,
-  type SqlSession,
   sqlText,
 } from '@leyyo/record-sql';
-import { SqlDatabaseError } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
-
-/** The pg pool of a PostgreSQL database. */
-type PgPool = SqlPostgres['native'];
-
-/** A pg client taken from the pool: the promise form of `Pool.connect`. */
-type PgClient = PgPool['connect'] extends { (): Promise<infer C>; (callback: never): void }
-  ? C
-  : never;
 
 // duplicate_table (an index too), duplicate_object (the row type of a table), duplicate_schema.
 const TAKEN: readonly unknown[] = ['42P07', '42710', '42P06'];
@@ -273,6 +263,11 @@ class PostgresDialect extends SqlDialect {
     return `SELECT ${p.columns} FROM ${p.table} d${p.from} WHERE ${p.where} ORDER BY ${p.order} LIMIT ${String(p.limit)} FOR UPDATE OF d SKIP LOCKED`;
   }
 
+  /** PostgreSQL refuses every statement of a transaction after a failed one. */
+  override onTakenKey(): string {
+    return `ON CONFLICT (${this.quote('key')}) DO NOTHING`;
+  }
+
   /** `clock_timestamp()`: the time of the call, not of the transaction's start. */
   override clock(): string {
     return 'SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS bigint) AS t';
@@ -430,48 +425,5 @@ export class PostgresRecordStore extends SqlRecordStore<SqlPostgres> {
     options: Readonly<Partial<SqlRecordStoreOptions<SqlPostgres>>>,
   ) {
     super('postgres', name, options, SqlPostgres);
-  }
-
-  /**
-   * Runs the work on one pg client between BEGIN and COMMIT, or ROLLBACK when it throws. A
-   * transaction that failed on the server answers COMMIT with ROLLBACK: that is an error
-   * (`SqlDatabaseError`), never a silent success.
-   */
-  async inTransaction<T>(work: (session: SqlSession) => Promise<T>): Promise<T> {
-    const client: PgClient = await this.native.native.connect();
-    return this.stepTransaction(
-      {
-        run: async (sql, params) => {
-          const result = await client.query(sql, [...params]);
-          return {
-            rows: result.rows as Record<string, unknown>[],
-            affected: result.command === 'SELECT' ? 0 : (result.rowCount ?? 0),
-          };
-        },
-        begin: async () => {
-          await client.query('BEGIN');
-        },
-        commit: async () => {
-          const commit = await client.query('COMMIT');
-          if (commit.command !== 'COMMIT') {
-            // The server rolled back (an error of the transaction was caught and the work went on).
-            throw new SqlDatabaseError({
-              connection: this.native.name,
-              driver: this.native.tech,
-              op: 'commit',
-              command: commit.command,
-            });
-          }
-        },
-        rollback: async () => {
-          await client.query('ROLLBACK');
-        },
-        // A client that cannot roll back is not given back to the pool.
-        release: (isBroken) => {
-          client.release(isBroken);
-        },
-      },
-      work,
-    );
   }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-25)
+
+record: transactions, locks, counters and queued writes hold in every driver
+
 ## 0.1.4 (2026-12-24)
 
 a table or index another store makes at the same moment is tried again per statement (scheduler-375); the key runs with the last order term in every store (record-60)

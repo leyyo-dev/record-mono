@@ -8,7 +8,6 @@ import {
   type SqlRecordStoreOptions,
   type SqlSeekOp,
   type SqlSelectNode,
-  type SqlSession,
   sqlText,
 } from '@leyyo/record-sql';
 import { SqlOracle } from '@leyyo/sql-oracle';
@@ -606,37 +605,5 @@ export class OracleRecordStore extends SqlRecordStore<SqlOracle> {
     options: Readonly<Partial<SqlRecordStoreOptions<SqlOracle>>>,
   ) {
     super('oracle', name, options, SqlOracle);
-  }
-
-  /** Runs the work on one connection of the pool in a transaction, rolled back when it throws. */
-  async inTransaction<T>(work: (session: SqlSession) => Promise<T>): Promise<T> {
-    const database = this.native;
-    // Loaded already: the pool of SqlOracle is open, so this import only hands over oracledb.
-    const { oracledb } = await import('@leyyo/sql-oracle/sdk');
-    const connection = await database.native.getConnection().catch((e: unknown) => {
-      throw database.mapError(e);
-    });
-    return this.stepTransaction(
-      {
-        run: async (sql, params) => {
-          const result = await connection.execute<Record<string, unknown>>(sql, [...params], {
-            outFormat: oracledb.OUT_FORMAT_OBJECT,
-            autoCommit: false,
-          });
-          return result.rows === undefined
-            ? { rows: [], affected: result.rowsAffected ?? 0 }
-            : { rows: result.rows, affected: 0 };
-        },
-        // Oracle starts a transaction with the first statement.
-        begin: () => Promise.resolve(),
-        commit: () => connection.commit(),
-        rollback: () => connection.rollback(),
-        // Closing gives the connection back to the pool; a broken one is dropped by the pool.
-        release: async () => {
-          await connection.close().catch(() => undefined);
-        },
-      },
-      work,
-    );
   }
 }
