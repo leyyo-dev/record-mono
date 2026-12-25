@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-couchbase",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Record stores of @leyyo/record on Couchbase, over @leyyo/document-couchbase",
   "keywords": [
     "leyyo",
@@ -61,7 +61,7 @@
     "@leyyo/document": "^2.0.48",
     "@leyyo/document-couchbase": "^2.0.31",
     "@leyyo/record": "^0.1.27",
-    "@leyyo/record-document": "^0.1.0"
+    "@leyyo/record-document": "^0.1.9"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.168",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-25)
+
+record: the drivers ask for the record-sql and record-document they are built on
+
 ## 0.1.10 (2026-12-25)
 
 record: transactions, locks, counters and queued writes hold in every driver

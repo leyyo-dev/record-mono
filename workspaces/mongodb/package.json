@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-mongodb",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Record stores of @leyyo/record on MongoDB, over @leyyo/document-mongodb",
   "keywords": [
     "leyyo",
@@ -61,7 +61,7 @@
     "@leyyo/document": "^2.0.48",
     "@leyyo/document-mongodb": "^2.0.33",
     "@leyyo/record": "^0.1.27",
-    "@leyyo/record-document": "^0.1.0"
+    "@leyyo/record-document": "^0.1.9"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.168",
