@@ -171,9 +171,9 @@ describe.skipIf(!isSet)('mysql transactions', () => {
     target: 'MySQL 8.4 (mysql:8.4)',
     kind: 'container',
   });
-  sqlJoinedSuite(SqlMysql, async (name, acquireTimeoutMs) => {
+  sqlJoinedSuite(SqlMysql, async (name, acquireTimeoutMs, max = 3) => {
     const database = SqlMysql.create('joined-db')
-      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .configure({ ...server(), pool: { max, acquireTimeoutMs } })
       .attach();
     await database.connect();
     await database.execute(`CREATE SCHEMA ${name}`);

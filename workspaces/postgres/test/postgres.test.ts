@@ -157,9 +157,9 @@ describe.skipIf(!isSet)('postgres transactions', () => {
     target: 'PostgreSQL 16 (postgres:16-alpine)',
     kind: 'container',
   });
-  sqlJoinedSuite(SqlPostgres, async (name, acquireTimeoutMs) => {
+  sqlJoinedSuite(SqlPostgres, async (name, acquireTimeoutMs, max = 3) => {
     const database = SqlPostgres.create('joined-db')
-      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .configure({ ...server(), pool: { max, acquireTimeoutMs } })
       .attach();
     await database.connect();
     await database.execute(`CREATE SCHEMA ${name}`);

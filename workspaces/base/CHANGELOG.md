@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.28 (2026-12-26)
+
+record: a counter in many transactions at once needs no larger pool with the new @leyyo/sql; its tests and docs say so
+
 ## 0.1.27 (2026-12-25)
 
 record: transactions, locks, counters and queued writes hold in every driver

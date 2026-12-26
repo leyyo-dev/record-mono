@@ -289,8 +289,8 @@ export abstract class SqlRecordStore<Db extends SqlBase = SqlBase> extends Poole
           $code: 'leyyo.record.sql.pool-too-small',
           connection: this.name,
           driver: this.tech,
-          hint: 'A counter (increment), ensure() and a collection with shouldJoinTransaction: false run on a second connection while the open transaction keeps its own; when every connection is held by such a transaction, all of them wait for each other.',
-          fix: 'Raise pool.max of the database above the number of transactions open at once (at least 2), or do that work before the transaction: const id = await counters.increment(key).',
+          hint: 'A counter (increment), ensure() and a collection with shouldJoinTransaction: false run on a second connection while the open transaction keeps its own; when no other one gets free, they wait for each other. A @leyyo/sql from 2026-12-26 on leaves one connection of a pool of two or more free for such work.',
+          fix: 'Give the database a pool.max of 2 or more (with an older @leyyo/sql above the number of transactions open at once), or do that work before the transaction: const id = await counters.increment(key).',
         },
       );
     }

@@ -40,12 +40,13 @@ async function define(
 }
 
 /**
- * The tests of a driver (its class of `@leyyo/sql-*`): `open` connects with at most two connections,
- * `acquireMs` for one.
+ * The tests of a driver (its class of `@leyyo/sql-*`): `open` connects with at most `poolMax`
+ * connections (three without it: two open transactions, and the one they leave free), `acquireMs`
+ * for one.
  */
 export function sqlJoinedSuite(
   driver: { readonly prototype: SqlRecordStore['native'] },
-  open: (name: string, acquireMs: number) => Promise<SqlJoinedRun>,
+  open: (name: string, acquireMs: number, poolMax?: number) => Promise<SqlJoinedRun>,
 ): void {
   describe('a transaction of the database', () => {
     test('[record-t112] every write joins the open transaction: rolled back with it, and never waiting for its locks', async () => {
@@ -74,9 +75,9 @@ export function sqlJoinedSuite(
     }, 30_000);
 
     test('[record-t113] an upsert waits for a free connection no longer than the pool says', async () => {
-      const { database, collection, dispose } = await open(`limited_${String(Date.now())}`, 500);
+      const { database, collection, dispose } = await open(`limited_${String(Date.now())}`, 500, 1);
       const release = Promise.withResolvers<undefined>();
-      const held = [1, 2].map(() =>
+      const held = [1].map(() =>
         database.transaction(async (tx) => {
           await tx.execute(database.tech === 'oracle' ? 'SELECT 1 FROM dual' : 'SELECT 1');
           await release.promise;
@@ -317,30 +318,18 @@ export function sqlJoinedSuite(
     }, 30_000);
 
     test('[record-t134] work outside the open transaction that gets no connection says that the pool is too small for it', async () => {
-      const { database, collection, dispose } = await open(`small_${String(Date.now())}`, 500);
+      const { database, collection, dispose } = await open(`small_${String(Date.now())}`, 500, 1);
       try {
         await collection.increment('ids');
-        const both = Promise.withResolvers<undefined>();
-        let started = 0;
-        const one = (key: string): Promise<unknown> =>
-          testTool.rejectionOf(
-            database.transaction(async () => {
-              await collection.insert(key, { n: 1 });
-              started += 1;
-              if (started === 2) {
-                both.resolve(undefined);
-              }
-              await both.promise;
-              const error = await testTool.rejectionOf(collection.increment('ids'));
-              // Neither gives its connection back before the other one gave up.
-              await testTool.settle(1000);
-              throw error;
-            }),
-          );
-        for (const error of await Promise.all([one('a'), one('b')])) {
-          assert.ok(error instanceof DeveloperError, String(error));
-          assert.equal(error.code, 'leyyo.record.sql.pool-too-small');
-        }
+        // One connection, which the transaction holds itself.
+        const error = await testTool.rejectionOf(
+          database.transaction(async () => {
+            await collection.insert('a', { n: 1 });
+            await collection.increment('ids');
+          }),
+        );
+        assert.ok(error instanceof DeveloperError, String(error));
+        assert.equal(error.code, 'leyyo.record.sql.pool-too-small');
       } finally {
         await dispose();
       }

@@ -145,9 +145,9 @@ describe.skipIf(!isSet)('oracle transactions', () => {
     target: 'Oracle Database 23ai Free (gvenzl/oracle-free:23-slim)',
     kind: 'container',
   });
-  sqlJoinedSuite(SqlOracle, async (name, acquireTimeoutMs) => {
+  sqlJoinedSuite(SqlOracle, async (name, acquireTimeoutMs, max = 3) => {
     const database = SqlOracle.create('joined-db')
-      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .configure({ ...server(), pool: { max, acquireTimeoutMs } })
       .attach();
     await database.connect();
     await database.execute(`CREATE USER "${name}" NO AUTHENTICATION`);

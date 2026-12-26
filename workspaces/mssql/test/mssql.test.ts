@@ -217,9 +217,9 @@ describe.skipIf(!isSet)('mssql transactions', () => {
     target: 'SQL Server 2025 (mcr.microsoft.com/mssql/server:2025-latest)',
     kind: 'container',
   });
-  sqlJoinedSuite(SqlMssql, async (name, acquireTimeoutMs) => {
+  sqlJoinedSuite(SqlMssql, async (name, acquireTimeoutMs, max = 3) => {
     const database = SqlMssql.create('joined-db')
-      .configure({ ...server(), pool: { max: 2, acquireTimeoutMs } })
+      .configure({ ...server(), pool: { max, acquireTimeoutMs } })
       .native({ options: { trustServerCertificate: true } })
       .attach();
     await database.connect();

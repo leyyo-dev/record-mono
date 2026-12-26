@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-26)
+
+record: a counter in many transactions at once needs no larger pool with the new @leyyo/sql; its tests and docs say so
+
 ## 0.1.14 (2026-12-25)
 
 record: the drivers ask for the record-sql and record-document they are built on

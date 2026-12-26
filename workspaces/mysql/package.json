@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/record-mysql",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Record stores of @leyyo/record on MySQL, over @leyyo/sql-mysql: a (key, value JSON, cas) table per collection",
   "keywords": [
     "leyyo",
