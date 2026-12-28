@@ -17,5 +17,9 @@
     "StoreFailedError": "Record store {{connection}} failed ({{op}})",
     "StoreRegexLimitError": "Record store {{connection}} stopped a regular expression at its limit ({{op}})",
     "RecordConflictError": "The {{collection}} record {{key}} is not at the revision the write was based on"
+  },
+  "leyyo.record.StoreDurability": {
+    "durable": "Survives a restart",
+    "ephemeral": "May be lost"
   }
 }

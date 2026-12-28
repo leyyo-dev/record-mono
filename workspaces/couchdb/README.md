@@ -24,6 +24,7 @@
 🟩 record
 🟩 couchdb
 🟩 experimental
+🟩 node-only
 
 🟦 typescript
 
@@ -31,6 +32,8 @@
 🟥 x-mr-child
 
 Stability: experimental, no stability promise yet.
+
+Runtime: Node.js only (@leyyo/document-couchdb).
 
 # @leyyo/record-couchdb
 

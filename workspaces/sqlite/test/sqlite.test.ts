@@ -187,11 +187,15 @@ describe('a database of its own', () => {
     const items = store.collection('items');
     await items.ensureCollection();
     const order: string[] = [];
+    const writing = Promise.withResolvers<undefined>();
     const inside = store.transaction(async (tx) => {
       await tx.insert(items, 'a', { n: 1 });
+      writing.resolve(undefined);
       await testTool.settle();
       order.push('tx');
     });
+    // Once the transaction wrote; a write that starts beside it may run before it begins.
+    await writing.promise;
     const outside = items.insert('b', { n: 2 }).then(() => order.push('outside'));
     await Promise.all([inside, outside]);
     testMatch.same(order, ['tx', 'outside']);

@@ -2,7 +2,7 @@ import { describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { MemoryRecordStore, MemoryStoreCollection } from '@leyyo/record/testing';
 import { recordStoreSuite, recordStoreUniqueSuite } from '@leyyo/record-testing';
-import { DeveloperError, errorTexts } from '@leyyo/core';
+import { DeveloperError, errorI18n } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   RecordConflictError,
@@ -331,7 +331,7 @@ test('[record-t104] a taken unique value answers a caller with the key only, whi
     const json = taken.toPublicJSON();
     assert.deepEqual(json.params, { key: 'b' });
     assert.equal(json.message, 'The record b already exists');
-    assert.equal(errorTexts.localize(taken), json.message);
+    assert.equal(errorI18n.localize(taken), json.message);
   } finally {
     await store.close();
     recordStores.$testReset();
