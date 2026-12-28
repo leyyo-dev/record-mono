@@ -3,6 +3,7 @@
 import { defineLiteral } from '@leyyo/core';
 import { RecordConnectionScopeItems } from './store/record-connection-scope.ts';
 import { StoreCapabilityModeItems } from './store/store-capability-mode.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-defineLiteral(RecordConnectionScopeItems, 'leyyo.record.RecordConnectionScope');
-defineLiteral(StoreCapabilityModeItems, 'leyyo.record.StoreCapabilityMode');
+defineLiteral(RecordConnectionScopeItems, FQN.of('RecordConnectionScope'));
+defineLiteral(StoreCapabilityModeItems, FQN.of('StoreCapabilityMode'));

@@ -1,5 +1,5 @@
 import { ErrorDef, ServiceUnavailableError } from '@leyyo/core';
-import { FQN } from '../../namespace.ts';
+import { FQN } from '../../leyyo/namespace.ts';
 import { RECORD_INTERNAL_PARAMS } from '../../errors/internal-params.ts';
 
 /** The store could not be reached or did not answer in time; retrying later may help. */

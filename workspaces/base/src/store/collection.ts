@@ -14,8 +14,9 @@ import {
   type StoreWhere,
 } from './query.ts';
 import type { RecordStore } from './store.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
-const log = logger.named('leyyo.record.StoreCollection');
+const log = logger.named(FQN.of('StoreCollection'));
 
 /** The body of a stored record: a JSON object. */
 export type StoreValue = Record<string, unknown>;

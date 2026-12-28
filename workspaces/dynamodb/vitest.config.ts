@@ -1,6 +1,3 @@
 import { defineLeyyoConfig } from '../../vitest.shared.ts';
 
-export default defineLeyyoConfig({
-  include: ['test/**/*.test.ts'],
-  coverage: ['src/**/*.ts'],
-});
+export default defineLeyyoConfig({ include: ['test/**/*.test.ts'], coverage: ['src/**/*.ts'] });

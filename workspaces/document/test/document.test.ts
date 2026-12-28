@@ -128,7 +128,7 @@ describe('setup', () => {
       'leyyo.document.not-found',
     );
     const key = token<DocumentMemory>('test.entity.document.NotAStore');
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- a value of another kind on purpose
+    // A value of another kind on purpose.
     container.provide(key, { useValue: {} as DocumentBase as DocumentMemory });
     assert.equal(
       await testTool.rejectionCodeOf(() =>

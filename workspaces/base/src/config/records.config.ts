@@ -1,11 +1,11 @@
 import { Config, Field } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * The names of the system tables and collections (`RECORD_*`). Its own prefix: a `LEYYO` one would
  * make every other `LEYYO_*` key of the platform (`LEYYO_TASK_ARGS`) an unmatched key.
  */
-@Config(FQN.of('RecordsConfig'), { prefix: 'RECORD', onDemand: true })
+@Config(FQN, { prefix: 'RECORD', onDemand: true })
 export class RecordsConfig {
   /**
    * `RECORD_TABLE_PREFIX`: the start of every system table and collection of the record layer,

@@ -6,6 +6,7 @@ import type { StoreCapabilityMode } from './store-capability-mode.ts';
 import type { StoreDurability } from './store-durability.ts';
 import { StoreFailedError } from './errors/store-failed.error.ts';
 import { StoreUnavailableError } from './errors/store-unavailable.error.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The connection scope of a store that does not say (a getter, so adapters can override it). */
 const DEFAULT_SCOPE: RecordConnectionScope = 'process';
@@ -88,7 +89,7 @@ export interface StoreTransaction {
 /** The transaction an adapter hands to `runTransaction`; the store adds the rest. */
 export type StoreTransactionWrites = Omit<StoreTransaction, 'afterCommit'>;
 
-const log = logger.named('leyyo.record.RecordStore');
+const log = logger.named(FQN.of('RecordStore'));
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 

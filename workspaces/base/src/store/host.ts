@@ -15,8 +15,9 @@ import {
 import { StoreUnavailableError } from './errors/store-unavailable.error.ts';
 import { storePool } from './pool.ts';
 import type { RecordStore } from './store.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
-const log = logger.named('leyyo.record.RecordStoreHost');
+const log = logger.named(FQN.of('RecordStoreHost'));
 const DEFAULT_CLOSE_MS = 10_000;
 /** The watch of the pool (`createAttachWatch` of `@leyyo/core`): the stores attached late. */
 const watch = storePool.watch;
