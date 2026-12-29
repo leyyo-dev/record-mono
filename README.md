@@ -24,23 +24,23 @@ The records of the Leyyo platform: one contract for leyyo's own persistence (key
 
 Workspaces (each versions on its own), in build order:
 
-| Folder                 | Package                   | Role                                                                |
-| ---------------------- | ------------------------- | ------------------------------------------------------------------- |
-| `workspaces/base`      | `@leyyo/record`           | record stores, record collections, the memory store (`/testing`)    |
-| `workspaces/testing`   | `@leyyo/record-testing`   | the shared suites every store runs, on Vitest (a dev dependency)    |
-| `workspaces/document`  | `@leyyo/record-document`  | record stores on the document stores of `@leyyo/document`           |
-| `workspaces/sql`       | `@leyyo/record-sql`       | record stores on the SQL databases of `@leyyo/sql`                  |
-| `workspaces/couchbase` | `@leyyo/record-couchbase` | the record store on Couchbase                                       |
-| `workspaces/mongodb`   | `@leyyo/record-mongodb`   | the record store on MongoDB                                         |
-| `workspaces/firestore` | `@leyyo/record-firestore` | the record store on Firestore                                       |
-| `workspaces/dynamodb`  | `@leyyo/record-dynamodb`  | the record store on DynamoDB                                        |
-| `workspaces/cosmos`    | `@leyyo/record-cosmos`    | the record store on Azure Cosmos DB                                 |
-| `workspaces/couchdb`   | `@leyyo/record-couchdb`   | the record store on Apache CouchDB, without transactions            |
-| `workspaces/postgres`  | `@leyyo/record-postgres`  | the record store on PostgreSQL                                      |
-| `workspaces/mysql`     | `@leyyo/record-mysql`     | the record store on MySQL                                           |
-| `workspaces/mssql`     | `@leyyo/record-mssql`     | the record store on SQL Server 2025 and Azure SQL                   |
-| `workspaces/oracle`    | `@leyyo/record-oracle`    | the record store on Oracle Database 21c and later                   |
-| `workspaces/sqlite`    | `@leyyo/record-sqlite`    | the record store on SQLite, for tutorials, tests and small services |
+| Workspace                                                                            | Package                                                                            | Role                                                                |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| [base](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/base)           | [`@leyyo/record`](https://www.npmjs.com/package/@leyyo/record)                     | record stores, record collections, the memory store (`/testing`)    |
+| [testing](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/testing)     | [`@leyyo/record-testing`](https://www.npmjs.com/package/@leyyo/record-testing)     | the shared suites every store runs, on Vitest (a dev dependency)    |
+| [document](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/document)   | [`@leyyo/record-document`](https://www.npmjs.com/package/@leyyo/record-document)   | record stores on the document stores of `@leyyo/document`           |
+| [sql](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/sql)             | [`@leyyo/record-sql`](https://www.npmjs.com/package/@leyyo/record-sql)             | record stores on the SQL databases of `@leyyo/sql`                  |
+| [couchbase](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/couchbase) | [`@leyyo/record-couchbase`](https://www.npmjs.com/package/@leyyo/record-couchbase) | the record store on Couchbase                                       |
+| [mongodb](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/mongodb)     | [`@leyyo/record-mongodb`](https://www.npmjs.com/package/@leyyo/record-mongodb)     | the record store on MongoDB                                         |
+| [firestore](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/firestore) | [`@leyyo/record-firestore`](https://www.npmjs.com/package/@leyyo/record-firestore) | the record store on Firestore                                       |
+| [dynamodb](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/dynamodb)   | [`@leyyo/record-dynamodb`](https://www.npmjs.com/package/@leyyo/record-dynamodb)   | the record store on DynamoDB                                        |
+| [cosmos](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/cosmos)       | [`@leyyo/record-cosmos`](https://www.npmjs.com/package/@leyyo/record-cosmos)       | the record store on Azure Cosmos DB                                 |
+| [couchdb](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/couchdb)     | [`@leyyo/record-couchdb`](https://www.npmjs.com/package/@leyyo/record-couchdb)     | the record store on Apache CouchDB, without transactions            |
+| [postgres](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/postgres)   | [`@leyyo/record-postgres`](https://www.npmjs.com/package/@leyyo/record-postgres)   | the record store on PostgreSQL                                      |
+| [mysql](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/mysql)         | [`@leyyo/record-mysql`](https://www.npmjs.com/package/@leyyo/record-mysql)         | the record store on MySQL                                           |
+| [mssql](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/mssql)         | [`@leyyo/record-mssql`](https://www.npmjs.com/package/@leyyo/record-mssql)         | the record store on SQL Server 2025 and Azure SQL                   |
+| [oracle](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/oracle)       | [`@leyyo/record-oracle`](https://www.npmjs.com/package/@leyyo/record-oracle)       | the record store on Oracle Database 21c and later                   |
+| [sqlite](https://github.com/leyyo-dev/record-mono/tree/main/workspaces/sqlite)       | [`@leyyo/record-sqlite`](https://www.npmjs.com/package/@leyyo/record-sqlite)       | the record store on SQLite, for tutorials, tests and small services |
 
 ## Paged reads
 
